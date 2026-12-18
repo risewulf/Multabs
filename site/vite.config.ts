@@ -6,6 +6,8 @@ import { CATEGORIES, SITES } from '../src/shared/catalog.ts'
 import { words } from './src/words.ts'
 
 const here = import.meta.dirname
+/** Where the site lives on its domain. Override it with SITE_BASE=/ to host it at the root. */
+const base = process.env['SITE_BASE'] ?? '/multabs/'
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
 /** Fills page.html with the words of each language, so both pages are plain static HTML. */
@@ -18,7 +20,7 @@ const pages: Plugin = {
     order: 'pre',
     handler(html, ctx) {
       if (!html.includes('<!--page-->')) return html
-      const lang = ctx.path.startsWith('/en/') ? 'en' : 'fr'
+      const lang = /\/en\/(index\.html)?$/.test(ctx.path) ? 'en' : 'fr'
       const w = words[lang]
       const blocks: Record<string, string> = {
         features: w.features.map((group) => `<div class="group"><h3>${escape(group.name)}</h3><ul>${
@@ -35,20 +37,22 @@ const pages: Plugin = {
       const body = readFileSync(resolve(here, 'page.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_all, key: string) => {
         if (key in blocks) return blocks[key]!
         if (key === 'count') return String(SITES.length)
+        if (key === 'base') return base
         if (key === 'categories') return String(CATEGORIES.length)
         const value = w.text[key as keyof typeof w.text]
         if (value === undefined) throw new Error(`No words for {{${key}}}`)
+        if (key === 'home' || key === 'otherHref') return base + value
         return escape(value).replace('{count}', String(SITES.length))
       })
       return html.replace('<!--page-->', body)
-        .replaceAll('%title%', escape(w.text.title)).replaceAll('%description%', escape(w.text.description))
+        .replaceAll('%base%', base).replaceAll('%title%', escape(w.text.title)).replaceAll('%description%', escape(w.text.description))
     },
   },
 }
 
 export default defineConfig({
   root: here,
-  base: '/',
+  base,
   plugins: [react(), pages],
   build: {
     outDir: resolve(here, '../dist/site'),

@@ -17,11 +17,11 @@ type Words = {
 
 const fr: Words = {
   text: {
-    lang: 'fr', home: '/',
+    lang: 'fr', home: '',
     title: 'Multabs : tous tes comptes dans une seule fenêtre',
     description: 'Une app gratuite et open source pour garder plusieurs comptes Discord, GitHub, Gmail ou de n’importe quel site ouverts en même temps.',
     navSessions: 'Sessions', navSites: 'Sites', navQuestions: 'Questions',
-    otherHref: '/en/', otherLang: 'en', otherName: 'English',
+    otherHref: 'en/', otherLang: 'en', otherName: 'English',
     demoTitle: 'L’interface de Multabs, à essayer ici',
     lead: 'Tous tes comptes ouverts en même temps, dans une seule fenêtre. Essaie-la juste au-dessus.',
     download: 'Télécharger',
@@ -96,11 +96,11 @@ const fr: Words = {
 
 const en: Words = {
   text: {
-    lang: 'en', home: '/en/',
+    lang: 'en', home: 'en/',
     title: 'Multabs: all your accounts in one window',
     description: 'A free, open source app that keeps several Discord, GitHub, Gmail or any other accounts open at the same time.',
     navSessions: 'Sessions', navSites: 'Sites', navQuestions: 'Questions',
-    otherHref: '/', otherLang: 'fr', otherName: 'Français',
+    otherHref: '', otherLang: 'fr', otherName: 'Français',
     demoTitle: 'The Multabs interface, ready to try',
     lead: 'All your accounts open at once, in a single window. Try it right here, just above.',
     download: 'Download',

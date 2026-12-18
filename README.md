@@ -17,7 +17,7 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 
 ## Install
 
-Download the file for your system from [Releases](https://github.com/risewulf/Multabs/releases).
+Try the interface on the [website](https://risewulf.xyz/multabs/), or download the file for your system from [Releases](https://github.com/risewulf/Multabs/releases).
 
 The app is not signed yet, so your system may warn you the first time:
 
