@@ -1,14 +1,16 @@
 {
   "name": "multabs",
   "productName": "Multabs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "All your accounts, side by side, in one window.",
   "main": "out/main/index.js",
   "author": "risewulf",
   "license": "MIT",
   "homepage": "https://github.com/risewulf/Multabs",
   "repository": "github:risewulf/Multabs",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "private": true,
   "type": "module",
   "scripts": {

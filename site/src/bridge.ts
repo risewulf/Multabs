@@ -30,7 +30,7 @@ export function demoBridge(locale: 'fr' | 'en', compact: boolean): Bridge {
     panes: compact ? [tabs[0]!.id] : [tabs[0]!.id, tabs[1]!.id],
     focused: 0, ratio: 0.5,
     settings: { theme: 'light', language: locale, sleepAfter: 0, sidebarOpen: !compact },
-    status: {}, screen: 'panes', editing: null, locale, platform: 'web', fullscreen: false, version: '0.1.0',
+    status: {}, screen: 'panes', editing: null, locale, platform: 'web', fullscreen: false, version: '0.1.1',
   }
   const listeners = new Set<(state: AppState) => void>()
   const set = (patch: Partial<AppState>) => {

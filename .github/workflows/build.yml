@@ -43,6 +43,11 @@ jobs:
       - run: npm run dist
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # An installer that signs people out must never be published.
+      - if: runner.os == 'Windows'
+        run: node tests/restart.mjs dist/app/win-unpacked/Multabs.exe --expect
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a node tests/restart.mjs dist/app/linux-unpacked/multabs --expect
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
