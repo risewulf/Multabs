@@ -8,6 +8,7 @@ import { words } from './src/words.ts'
 const here = import.meta.dirname
 /** Where the site lives on its domain. Override it with SITE_BASE=/ to host it at the root. */
 const base = process.env['SITE_BASE'] ?? '/multabs/'
+const origin = process.env['SITE_ORIGIN'] ?? 'https://risewulf.xyz'
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
 /** Fills page.html with the words of each language, so both pages are plain static HTML. */
@@ -45,7 +46,7 @@ const pages: Plugin = {
         return escape(value).replace('{count}', String(SITES.length))
       })
       return html.replace('<!--page-->', body)
-        .replaceAll('%base%', base).replaceAll('%title%', escape(w.text.title)).replaceAll('%description%', escape(w.text.description))
+        .replaceAll('%origin%', origin).replaceAll('%base%', base).replaceAll('%title%', escape(w.text.title)).replaceAll('%description%', escape(w.text.description))
     },
   },
 }

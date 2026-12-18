@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import logo from './logo.svg'
 import { siteById } from '../../shared/catalog.ts'
 import { hostOf } from '../../shared/url.ts'
 import type { Account } from '../../shared/types.ts'
@@ -34,16 +35,7 @@ export function PanesIcon({ count }: { count: number }) {
   )
 }
 
-/** Three tabs side by side that read as an m. */
-export function Mark({ size = 32 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
-      <path d="M40 20a11 11 0 0 1 22 0v29a5 5 0 0 1-5 5H45a5 5 0 0 1-5-5Z" fill="var(--mark-back)" />
-      <path d="M21 20a11 11 0 0 1 22 0v15a5 5 0 0 1-5 5H26a5 5 0 0 1-5-5Z" fill="var(--mark-middle)" />
-      <path d="M2 20a11 11 0 0 1 22 0v29a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5Z" fill="var(--accent)" />
-    </svg>
-  )
-}
+export const Mark = ({ size = 32 }: { size?: number }) => <img src={logo} width={size} height={size} alt="" />
 
 const luminance = (hex: string) => {
   const [r, g, b] = [1, 3, 5].map((i) => {

@@ -26,7 +26,7 @@ export function Catalog() {
   return (
     <div className="sheet catalog">
       <header className="catalog-head">
-        {first && <Mark size={44} />}
+        {first && <Mark size={60} />}
         <h1>{t(first ? 'emptyTitle' : 'addAccount')}</h1>
         {first && <p>{t('emptyText')}</p>}
         <form className="search" onSubmit={(event) => {

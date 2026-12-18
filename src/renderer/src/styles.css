@@ -9,8 +9,6 @@
   --quiet: light-dark(#a9afb9, #4a505a);
   --accent: #ff5c38;
   --on-accent: #1a0d09;
-  --mark-middle: light-dark(#15171b, #f3f2ef);
-  --mark-back: light-dark(#a9afb9, #4a505a);
   --out: cubic-bezier(0.23, 1, 0.32, 1);
   /* The system face on macOS and Windows, Inter where there is no reliable one. */
   font: 400 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Inter Variable', sans-serif;

@@ -1,3 +1,5 @@
+![Multabs: all your accounts, one window](site/public/banner.jpg)
+
 # Multabs
 
 All your accounts, side by side, in one window.
