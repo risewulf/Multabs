@@ -14,6 +14,18 @@ const SITE_SCRIPT: &str = concat!(
     "\nconst shortcut = window.shortcut\ndelete window.shortcut\n",
     include_str!("../web/site.js"), "\n})()",
 );
+/// The assistant's websites only get the shortcuts: they are not a tab.
+const ASSISTANT_SCRIPT: &str = concat!(
+    "(() => {\nif (window !== window.top) return\n", include_str!("../web/shortcuts.js"),
+    "\nconst shortcut = window.shortcut\ndelete window.shortcut\n",
+    r#"addEventListener('keydown', (event) => {
+      const name = event.isTrusted && shortcut(event)
+      if (!name) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      window.__TAURI_INTERNALS__?.invoke('site_message', { message: { kind: 'key', name } }).catch(() => {})
+    }, true)"#, "\n})()",
+);
 /// Storage of the assistant's websites, apart from every account.
 const ASSISTANT_PROFILE: &str = "assistant";
 
@@ -304,7 +316,7 @@ impl Views {
             let keeper = sessions.restore(&self.window, ASSISTANT_PROFILE);
             let outbox = self.outbox.clone();
             let url = WebviewUrl::External(Url::parse(site).expect("checked by a test"));
-            let builder = sessions.isolate(WebviewBuilder::new("assistant", url), ASSISTANT_PROFILE);
+            let builder = sessions.isolate(WebviewBuilder::new("assistant", url).initialization_script(ASSISTANT_SCRIPT), ASSISTANT_PROFILE);
             let builder = self.popups(builder, move |url| drop(outbox.send(Message::OpenInBrowser(url))));
             let webview = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
             if let Some(keeper) = keeper {

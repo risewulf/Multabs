@@ -34,6 +34,7 @@ pub enum Message {
     Loading { tab: String, loading: bool, url: String },
     OpenedBy { tab: String, url: String },
     OpenInBrowser(String),
+    AssistantKey(String),
     Download { url: String, path: String },
     Downloaded { url: String, success: bool },
     Icon { account: String, icon: String },
@@ -235,6 +236,7 @@ impl Actor {
                     self.new_tab(&account, &url);
                 }
             }
+            Message::AssistantKey(name) => self.pressed(&name, None),
             Message::OpenInBrowser(url) => self.new_tab(BROWSER, &url),
             Message::Download { url, path } => {
                 self.state.library.start_download(url, path);

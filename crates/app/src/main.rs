@@ -37,11 +37,13 @@ fn command(command: Command, outbox: State<'_, Outbox>) {
     let _ = outbox.send(Message::Command(command));
 }
 
-/// What a website says through web/site.js. Only the web view of a tab can call this.
+/// What a website says through web/site.js. The assistant's websites can only pass on shortcuts.
 #[tauri::command]
 fn site_message(webview: Webview, message: SiteMessage, outbox: State<'_, Outbox>) {
     if let Some(tab) = webview.label().strip_prefix("tab-") {
         let _ = outbox.send(Message::Site { tab: tab.to_owned(), message });
+    } else if let ("assistant", SiteMessage::Key { name }) = (webview.label(), message) {
+        let _ = outbox.send(Message::AssistantKey(name));
     }
 }
 
