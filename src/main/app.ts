@@ -71,6 +71,8 @@ export class App {
     this.win.on('resized', () => this.saveSoon())
     this.win.on('moved', () => this.saveSoon())
     this.win.on('close', () => this.saveNow())
+    // Windows is shutting down or signing out: there is no time to wait, only to start writing.
+    this.win.on('session-end', () => void this.flush())
 
     ipcMain.handle('state', (event) => (event.sender === ui ? this.state() : null))
     ipcMain.on('command', (event, command: Command) => {
@@ -83,6 +85,7 @@ export class App {
     this.views.sync()
   }
 
+  flush = () => this.views.flush()
   account = (id: string | null | undefined) => this.ws.accounts.find((a) => a.id === id)
 
   state(): AppState {

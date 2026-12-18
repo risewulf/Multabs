@@ -21,5 +21,15 @@ if (!app.requestSingleInstanceLock()) {
     main.win.focus()
   })
   app.on('window-all-closed', () => app.quit())
+  let flushed = false
+  app.on('before-quit', (event) => {
+    if (flushed || !main) return
+    event.preventDefault()
+    if (!main.win.isDestroyed()) main.saveNow()
+    void main.flush().finally(() => {
+      flushed = true
+      app.quit()
+    })
+  })
   void app.whenReady().then(open)
 }

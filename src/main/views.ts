@@ -1,11 +1,12 @@
 import {
-  BrowserWindow, Menu, WebContentsView, app, clipboard, desktopCapturer, dialog, session, shell,
+  BrowserWindow, Menu, WebContentsView, clipboard, desktopCapturer, dialog, shell,
   type MenuItemConstructorOptions, type Session, type WebContents,
 } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { App } from './app.ts'
 import { VIEW_RADIUS, paneRects, viewRect } from '../shared/geometry.ts'
-import { hostOf, isWebUrl, plainUserAgent, unreadFromTitle } from '../shared/url.ts'
+import { Sessions, partitionOf } from './sessions.ts'
+import { hostOf, isWebUrl, unreadFromTitle } from '../shared/url.ts'
 import type { Account, TabStatus } from '../shared/types.ts'
 
 type Live = { view: WebContentsView; accountId: string; error: string | null; hiddenSince: number }
@@ -16,7 +17,6 @@ const ABORTED = -3
 const ALWAYS_ALLOWED = new Set(['notifications', 'fullscreen', 'clipboard-sanitized-write', 'pointerLock', 'keyboardLock'])
 const ASKED = { media: 'askMedia', geolocation: 'askGeolocation', 'clipboard-read': 'askClipboard' } as const
 
-export const partitionOf = (accountId: string) => `persist:account-${accountId}`
 export const asleep: TabStatus = {
   loading: false, canGoBack: false, canGoForward: false, unread: 0, audible: false, error: null, asleep: true,
 }
@@ -24,7 +24,7 @@ export const asleep: TabStatus = {
 /** Owns the website views: one per awake tab, each in the session of its account. */
 export class Views {
   private live = new Map<string, Live>()
-  private ready = new Set<string>()
+  private sessions = new Sessions()
   private asking = new Map<string, Promise<boolean>>()
   private app: App
 
@@ -97,18 +97,14 @@ export class Views {
     }
   }
 
-  async forget(accountId: string) {
-    const ses = session.fromPartition(partitionOf(accountId))
-    await ses.clearStorageData()
-    await ses.clearCache()
-    await ses.clearAuthCache()
-  }
+  forget = (accountId: string) => this.sessions.forget(accountId)
+  flush = () => this.sessions.flush()
 
   private create(tabId: string): Live | undefined {
     const tab = this.app.ws.tabs.find((t) => t.id === tabId)
     const account = this.app.account(tab?.accountId)
     if (!tab || !account) return
-    this.prepareSession(account.id)
+    const ready = this.sessions.get(account.id, (ses) => this.setUpSession(account.id, ses))
     const view = new WebContentsView({
       webPreferences: {
         partition: partitionOf(account.id),
@@ -158,7 +154,9 @@ export class Views {
     wc.on('focus', () => this.app.focusTab(tabId))
     wc.on('enter-html-full-screen', () => this.app.setFullscreenTab(tabId))
     wc.on('leave-html-full-screen', () => this.app.setFullscreenTab(null))
-    void wc.loadURL(tab.url).catch(() => {})
+    void ready.then(async () => {
+      if (!wc.isDestroyed()) await wc.loadURL(tab.url)
+    }).catch(() => {})
     return live
   }
 
@@ -254,11 +252,7 @@ export class Views {
     if (/^(mailto|tel):/i.test(url)) void shell.openExternal(url)
   }
 
-  private prepareSession(accountId: string) {
-    if (this.ready.has(accountId)) return
-    this.ready.add(accountId)
-    const ses = session.fromPartition(partitionOf(accountId))
-    ses.setUserAgent(plainUserAgent(ses.getUserAgent(), app.getName()))
+  private setUpSession(accountId: string, ses: Session) {
     ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
       void this.ask(accountId, permission, details.requestingUrl).then(callback, () => callback(false))
     })
