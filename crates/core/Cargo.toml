@@ -1,0 +1,12 @@
+[package]
+name = "multabs-core"
+description = "Everything Multabs decides without a window: accounts, tabs, panes, addresses, notifications."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
