@@ -46,13 +46,10 @@ impl Views {
 
     /// Makes the web views match the state: create, place, show, hide and close.
     pub fn sync(&mut self, state: &mut State, sessions: &mut Sessions) {
-        self.live.retain(|id, live| {
-            let open = state.workspace.tab(id).is_some_and(|t| !t.url.is_empty());
-            if !open {
-                let _ = live.webview.close();
-            }
-            open
-        });
+        let closed: Vec<String> = self.live.keys().filter(|id| state.workspace.tab(id).is_none_or(|t| t.url.is_empty())).cloned().collect();
+        for tab in closed {
+            self.close(&tab, sessions);
+        }
 
         let mut places: HashMap<String, Rect> = HashMap::new();
         let full = Rect { x: 0.0, y: 0.0, width: state.width, height: state.height };
@@ -88,14 +85,26 @@ impl Views {
         let tab = state.workspace.tab(id)?;
         let url = Url::parse(&tab.url).ok()?;
         let account = tab.account_id.clone();
-        sessions.restore(&self.window, &account);
+        let keeper = sessions.restore(&self.window, &account);
         let builder = WebviewBuilder::new(format!("tab-{id}"), WebviewUrl::External(url)).initialization_script(SITE_SCRIPT);
         let builder = self.follow(sessions.isolate(builder, &account), id);
         let hidden = (LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
-        let webview = self.window.add_child(builder, hidden.0, hidden.1).ok()?;
+        let webview = self.window.add_child(builder, hidden.0, hidden.1);
+        if let Some(keeper) = keeper {
+            let _ = keeper.close();
+        }
+        let webview = webview.ok()?;
         self.live.insert(id.to_owned(), Live { webview, account, muted: false, place: None, hidden_since: None });
         state.status.insert(id.to_owned(), crate::state::Status { loading: true, back: false, forward: false });
         Some(())
+    }
+
+    fn close(&mut self, tab: &str, sessions: &mut Sessions) {
+        let Some(live) = self.live.remove(tab) else { return };
+        if !self.live.values().any(|other| other.account == live.account) {
+            sessions.release(&live.account, &live.webview);
+        }
+        let _ = live.webview.close();
     }
 
     /// What every website of a tab can do, and what it tells the app.
@@ -163,6 +172,7 @@ impl Views {
     fn sync_assistant(&mut self, state: &State, sessions: &mut Sessions) {
         if state.settings.provider != Provider::Website {
             if let Some((webview, _)) = self.assistant.take() {
+                sessions.release(ASSISTANT_PROFILE, &webview);
                 let _ = webview.close();
             }
             return;
@@ -170,10 +180,13 @@ impl Views {
         let visible = state.chat.open && state.fullscreen.is_none();
         let place = state.layout().assistant().filter(|_| visible).map(|r| r.below(ASSISTANT_BAR));
         if self.assistant.is_none() && place.is_some() {
-            sessions.restore(&self.window, ASSISTANT_PROFILE);
+            let keeper = sessions.restore(&self.window, ASSISTANT_PROFILE);
             let url = WebviewUrl::External(Url::parse(ASSISTANT_SITE).expect("valid"));
             let builder = sessions.isolate(WebviewBuilder::new("assistant", url), ASSISTANT_PROFILE);
             self.assistant = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)).ok().map(|w| (w, None));
+            if let Some(keeper) = keeper {
+                let _ = keeper.close();
+            }
         }
         if let Some((webview, current)) = &mut self.assistant && *current != place {
             move_to(webview, *current, place);
@@ -196,20 +209,17 @@ impl Views {
     }
 
     /// Unloads the tabs nobody has looked at for a while. Returns true if one was.
-    pub fn sleep(&mut self, minutes: u32) -> bool {
+    pub fn sleep(&mut self, minutes: u32, sessions: &mut Sessions) -> bool {
         if minutes == 0 {
             return false;
         }
         let limit = Duration::from_secs(u64::from(minutes) * 60);
-        let before = self.live.len();
-        self.live.retain(|_, live| {
-            let tired = live.hidden_since.is_some_and(|t| t.elapsed() > limit);
-            if tired {
-                let _ = live.webview.close();
-            }
-            !tired
-        });
-        self.live.len() != before
+        let tired: Vec<String> =
+            self.live.iter().filter(|(_, live)| live.hidden_since.is_some_and(|t| t.elapsed() > limit)).map(|(id, _)| id.clone()).collect();
+        for tab in &tired {
+            self.close(tab, sessions);
+        }
+        !tired.is_empty()
     }
 }
 

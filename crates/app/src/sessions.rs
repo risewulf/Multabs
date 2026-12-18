@@ -72,18 +72,22 @@ impl Sessions {
         builder.profile_identifier(profile(account)).data_directory(folder)
     }
 
-    /// Puts the saved cookies back. To call before the first page of an account in this run.
-    pub fn restore(&mut self, window: &Window, account: &str) {
+    /// Puts the saved cookies back. To call before opening a page of an account.
+    ///
+    /// Returns the hidden web view that did it. Windows forgets the cookies of a session as soon as the
+    /// last web view of an account closes, so it must stay open until the page has its own.
+    #[must_use]
+    pub fn restore(&mut self, window: &Window, account: &str) -> Option<Webview> {
         if !self.restored.insert(account.to_owned()) {
-            return;
+            return None;
         }
         let saved = fs::read(self.file(account)).ok().and_then(|b| self.safe.unlock(&b));
         note!("account {account}: saved cookies readable: {}", saved.is_some());
-        let Some(cookies) = saved.and_then(|b| serde_json::from_slice::<Vec<SavedCookie>>(&b).ok()).filter(|c| !c.is_empty()) else { return };
+        let Some(cookies) = saved.and_then(|b| serde_json::from_slice::<Vec<SavedCookie>>(&b).ok()).filter(|c| !c.is_empty()) else { return None };
         // Cookies can only be set through a web view of the account, so a hidden one does it.
         let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
         let builder = self.isolate(WebviewBuilder::new(format!("restore-{}", Uuid::new_v4().simple()), blank), account);
-        let Ok(helper) = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)) else { return };
+        let Ok(helper) = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)) else { return None };
         let _ = helper.hide();
         let known = platform::cookies(&helper).unwrap_or_default();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
@@ -92,7 +96,14 @@ impl Sessions {
         // Reading them back waits for the engine to have them, so the first page is sent with them.
         let after = platform::cookies(&helper);
         note!("account {account}: {} cookies known, {} put back, {:?} now", known.len(), wanted.len(), after.as_ref().map(Vec::len));
-        let _ = helper.close();
+        Some(helper)
+    }
+
+    /// To call before the last web view of an account closes: what it knows is saved, then put back
+    /// when the account is opened again.
+    pub fn release(&mut self, account: &str, last: &Webview) {
+        self.save(account, last);
+        self.restored.remove(account);
     }
 
     /// Saves the cookies of an account. Writes only when something changed.

@@ -19,6 +19,7 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 use uuid::Uuid;
 
+const SMALLEST: (f64, f64) = (820.0, 520.0);
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 const SAVE_SESSIONS_EVERY: Duration = Duration::from_secs(15);
 const SLEEP_CHECK: Duration = Duration::from_secs(60);
@@ -98,11 +99,17 @@ impl Actor {
     pub fn open(app: AppHandle, outbox: Outbox, folder: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
         let saved = store::load(&folder);
         let texts = Texts::pick(saved.settings.language, &sys_locale::get_locale().unwrap_or_default());
-        let bounds = saved.bounds.unwrap_or(Bounds { width: 1320.0, height: 840.0, maximized: false });
+        let mut bounds = saved.bounds.unwrap_or(Bounds { width: 1320.0, height: 840.0, maximized: false });
+        // On a small screen the window opens as large as fits, taskbar included.
+        if let Ok(Some(screen)) = app.primary_monitor() {
+            let free = screen.work_area().size.to_logical::<f64>(screen.scale_factor());
+            bounds.width = bounds.width.min(free.width).max(SMALLEST.0);
+            bounds.height = bounds.height.min(free.height).max(SMALLEST.1);
+        }
         let mut builder = WindowBuilder::new(&app, "main")
             .title("Multabs")
             .inner_size(bounds.width, bounds.height)
-            .min_inner_size(820.0, 520.0)
+            .min_inner_size(SMALLEST.0, SMALLEST.1)
             .maximized(bounds.maximized)
             .theme(theme(saved.settings.theme))
             .center();
@@ -174,7 +181,7 @@ impl Actor {
                 sessions_at = Instant::now() + SAVE_SESSIONS_EVERY;
             }
             if sleep_at <= time {
-                changed |= self.views.sleep(self.state.settings.sleep_after);
+                changed |= self.views.sleep(self.state.settings.sleep_after, &mut self.sessions);
                 sleep_at = Instant::now() + SLEEP_CHECK;
             }
             if changed {

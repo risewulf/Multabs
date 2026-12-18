@@ -22,6 +22,7 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: site/package-lock.json }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES
       - run: rustup update stable && rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: npm ci && npm run build
@@ -48,6 +49,8 @@ jobs:
       - run: rustup update stable
       - if: matrix.target
         run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with: { key: '${{ matrix.name }}' }
       # Bundling downloads tools, and a download can fail: what is compiled is kept for the next try.
       - run: for try in 1 2 3; do npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break; [ $try = 3 ] && exit 1; sleep 10; done
         shell: bash
