@@ -108,7 +108,7 @@ impl Actor {
             .center();
         #[cfg(target_os = "macos")]
         {
-            builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).traffic_light_position(LogicalPosition::new(18.0, 22.0));
+            builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
         }
         #[cfg(not(target_os = "macos"))]
         {

@@ -48,7 +48,9 @@ jobs:
       - run: rustup update stable
       - if: matrix.target
         run: rustup target add ${{ matrix.target }}
-      - run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      # Bundling downloads tools, and a download can fail: what is compiled is kept for the next try.
+      - run: for try in 1 2 3; do npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break; [ $try = 3 ] && exit 1; sleep 10; done
+        shell: bash
         working-directory: crates/app
       - name: Gather the installers
         shell: bash
@@ -73,6 +75,24 @@ jobs:
         run: |
           sudo apt-get install -y ./files/Multabs-linux-amd64.deb
           dbus-run-session -- xvfb-run -a node tests/restart.mjs /usr/bin/multabs --expect
+      - name: Take a picture of the app on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:MULTABS_DATA = "$pwd/picture"
+          New-Item -ItemType Directory picture | Out-Null
+          Copy-Item tests/picture.json picture/multabs.json
+          $app = Start-Process "$env:LOCALAPPDATA/Multabs/multabs.exe" -PassThru
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+          [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+          $image.Save("$pwd/windows.png")
+          Stop-Process $app
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with: { name: picture, path: windows.png }
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: files, if-no-files-found: error }

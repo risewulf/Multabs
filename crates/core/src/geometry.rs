@@ -82,7 +82,7 @@ impl Layout {
 
     pub fn assistant(&self) -> Option<Rect> {
         let area = self.area();
-        self.assistant_open.then(|| Rect { x: area.x + area.width + GAP, y: area.y, width: ASSISTANT, height: area.height })
+        self.assistant_open.then_some(Rect { x: area.x + area.width + GAP, y: area.y, width: ASSISTANT, height: area.height })
     }
 }
 

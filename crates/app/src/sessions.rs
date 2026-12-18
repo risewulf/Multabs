@@ -1,7 +1,9 @@
 //! Keeps every account signed in across restarts.
 //!
 //! The web engines forget cookies that have no expiry date when the app closes, and many sites use
-//! those to sign people in. An encrypted copy is kept for each account and put back before its first page.
+//! those to sign people in. They also write the others to disk late, so a crash or a forced shutdown
+//! loses them. An encrypted copy is kept for each account, and what is missing is put back before its
+//! first page.
 
 use crate::{platform, vault::Safe};
 use multabs_core::workspace::{Account, BROWSER};
@@ -11,7 +13,7 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, W
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct SessionCookie {
+pub struct SavedCookie {
     pub name: String,
     pub value: String,
     /// With its leading dot when the cookie is also for the subdomains.
@@ -21,13 +23,28 @@ pub struct SessionCookie {
     pub http_only: bool,
     /// "strict", "lax" or "none".
     pub same_site: Option<String>,
+    /// Seconds since 1970, or nothing for a cookie that ends with the session.
+    #[serde(default)]
+    pub expires: Option<i64>,
+}
+
+impl SavedCookie {
+    /// Two cookies with the same name, domain and path are one cookie.
+    fn same(&self, other: &Self) -> bool {
+        (&self.name, &self.domain, &self.path) == (&other.name, &other.domain, &other.path)
+    }
+}
+
+/// The saved cookies to put back: still valid, and not already known to the engine, which is always right.
+fn missing(saved: Vec<SavedCookie>, known: &[SavedCookie], now: i64) -> Vec<SavedCookie> {
+    saved.into_iter().filter(|c| c.expires.is_none_or(|e| e > now) && !known.iter().any(|k| k.same(c))).collect()
 }
 
 pub struct Sessions {
     folder: PathBuf,
     safe: Safe,
     restored: HashSet<String>,
-    written: HashMap<String, Vec<SessionCookie>>,
+    written: HashMap<String, Vec<SavedCookie>>,
 }
 
 /// The 16 bytes that name the private storage of an account.
@@ -61,26 +78,36 @@ impl Sessions {
             return;
         }
         let saved = fs::read(self.file(account)).ok().and_then(|b| self.safe.unlock(&b));
-        let Some(cookies) = saved.and_then(|b| serde_json::from_slice::<Vec<SessionCookie>>(&b).ok()).filter(|c| !c.is_empty()) else { return };
+        note!("account {account}: saved cookies readable: {}", saved.is_some());
+        let Some(cookies) = saved.and_then(|b| serde_json::from_slice::<Vec<SavedCookie>>(&b).ok()).filter(|c| !c.is_empty()) else { return };
         // Cookies can only be set through a web view of the account, so a hidden one does it.
         let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
         let builder = self.isolate(WebviewBuilder::new(format!("restore-{}", Uuid::new_v4().simple()), blank), account);
         let Ok(helper) = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)) else { return };
         let _ = helper.hide();
-        platform::set_cookies(&helper, &cookies);
+        let known = platform::cookies(&helper).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let wanted = missing(cookies, &known, now);
+        platform::set_cookies(&helper, &wanted);
+        // Reading them back waits for the engine to have them, so the first page is sent with them.
+        let after = platform::cookies(&helper);
+        note!("account {account}: {} cookies known, {} put back, {:?} now", known.len(), wanted.len(), after.as_ref().map(Vec::len));
         let _ = helper.close();
-        self.written.insert(account.to_owned(), cookies);
     }
 
-    /// Saves the cookies that would not survive on their own. Writes only when something changed.
+    /// Saves the cookies of an account. Writes only when something changed.
     pub fn save(&mut self, account: &str, webview: &Webview) {
-        let Some(mut cookies) = platform::session_cookies(webview) else { return };
+        let Some(mut cookies) = platform::cookies(webview) else {
+            return note!("account {account}: the cookies could not be read");
+        };
         cookies.sort();
         if self.written.get(account) == Some(&cookies) {
             return;
         }
         let sealed = serde_json::to_vec(&cookies).ok().and_then(|b| self.safe.lock(&b));
-        if sealed.is_some_and(|b| crate::store::write(&self.file(account), &b).is_ok()) {
+        let kept = sealed.is_some_and(|b| crate::store::write(&self.file(account), &b).is_ok());
+        note!("account {account}: {} cookies, saved: {kept}", cookies.len());
+        if kept {
             self.written.insert(account.to_owned(), cookies);
         }
     }
@@ -116,4 +143,30 @@ impl Sessions {
 
 async fn tokio_sleep(time: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(time)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie(name: &str, value: &str, expires: Option<i64>) -> SavedCookie {
+        SavedCookie {
+            name: name.into(), value: value.into(), domain: ".example.com".into(), path: "/".into(), secure: true, http_only: true,
+            same_site: None, expires,
+        }
+    }
+
+    #[test]
+    fn only_valid_cookies_the_engine_lost_are_put_back() {
+        let saved = vec![cookie("session", "old", None), cookie("lasting", "1", Some(200)), cookie("expired", "1", Some(50)), cookie("kept", "old", None)];
+        let back = missing(saved, &[cookie("kept", "new", Some(300))], 100);
+        assert_eq!(back.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["session", "lasting"]);
+    }
+
+    #[test]
+    fn accounts_never_share_a_profile() {
+        let ids = ["browser", "assistant", "a", "b", "11111111-1111-4111-8111-111111111111"].map(profile);
+        assert!(ids.iter().enumerate().all(|(i, a)| ids[i + 1..].iter().all(|b| a != b)));
+        assert_eq!(profile("a"), profile("a"));
+    }
 }

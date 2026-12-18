@@ -1,6 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Multabs: the window, the websites in it, and what surrounds them.
 
+/// Says what happens when MULTABS_LOG is set, to find out why something fails on a computer we cannot see.
+macro_rules! note {
+    ($($word:tt)*) => {
+        if std::env::var_os("MULTABS_LOG").is_some() {
+            eprintln!("multabs: {}", format_args!($($word)*));
+        }
+    };
+}
+
 mod actor;
 mod assistant;
 mod desktop;
