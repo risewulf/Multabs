@@ -83,7 +83,7 @@ impl Sessions {
         }
         let saved = fs::read(self.file(account)).ok().and_then(|b| self.safe.unlock(&b));
         note!("account {account}: saved cookies readable: {}", saved.is_some());
-        let Some(cookies) = saved.and_then(|b| serde_json::from_slice::<Vec<SavedCookie>>(&b).ok()).filter(|c| !c.is_empty()) else { return None };
+        let cookies = saved.and_then(|b| serde_json::from_slice::<Vec<SavedCookie>>(&b).ok()).filter(|c| !c.is_empty())?;
         // Cookies can only be set through a web view of the account, so a hidden one does it.
         let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
         let builder = self.isolate(WebviewBuilder::new(format!("restore-{}", Uuid::new_v4().simple()), blank), account);
