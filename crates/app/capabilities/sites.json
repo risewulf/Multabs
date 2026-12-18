@@ -1,0 +1,8 @@
+{
+  "identifier": "sites",
+  "description": "A website can do one thing: send the small messages of web/site.js. Each is checked before use.",
+  "local": false,
+  "remote": { "urls": ["https://*:*/*", "http://*:*/*"] },
+  "webviews": ["tab-*"],
+  "permissions": ["allow-site-message"]
+}

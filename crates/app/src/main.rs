@@ -1,0 +1,90 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Multabs: the window, the websites in it, and what surrounds them.
+
+mod actor;
+mod assistant;
+mod desktop;
+mod platform;
+mod sessions;
+mod state;
+mod store;
+mod ui;
+mod vault;
+mod views;
+
+use actor::{Actor, Message, SiteMessage};
+use state::Command;
+use std::{path::PathBuf, sync::mpsc, thread};
+use tauri::{Manager, State, Webview, WindowEvent};
+
+type Outbox = mpsc::Sender<Message>;
+
+/// What the user did in the interface.
+#[tauri::command]
+fn command(command: Command, outbox: State<'_, Outbox>) {
+    let _ = outbox.send(Message::Command(command));
+}
+
+/// What a website says through web/site.js. Only the web view of a tab can call this.
+#[tauri::command]
+fn site_message(webview: Webview, message: SiteMessage, outbox: State<'_, Outbox>) {
+    if let Some(tab) = webview.label().strip_prefix("tab-") {
+        let _ = outbox.send(Message::Site { tab: tab.to_owned(), message });
+    }
+}
+
+fn main() {
+    let (outbox, inbox) = mpsc::channel::<Message>();
+    let raise = outbox.clone();
+    let menu = outbox.clone();
+    let window = outbox.clone();
+
+    let mut builder = tauri::Builder::default();
+    // A test can run next to the user's own window by naming another folder.
+    let folder = std::env::var_os("MULTABS_DATA").map(PathBuf::from);
+    if folder.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(move |_, _, _| {
+            let _ = raise.send(Message::Raise);
+        }));
+    }
+
+    builder
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .manage(outbox.clone())
+        .invoke_handler(tauri::generate_handler![command, site_message])
+        .on_menu_event(move |_, event| {
+            let _ = menu.send(Message::Menu(event.id().0.clone()));
+        })
+        .on_window_event(move |target, event| {
+            if target.label() != "main" {
+                return;
+            }
+            let message = match event {
+                // The sessions are written before the window goes: see Actor::leave.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    Message::CloseWindow
+                }
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => Message::Resized,
+                WindowEvent::ThemeChanged(_) => Message::Redraw,
+                _ => return,
+            };
+            let _ = window.send(message);
+        })
+        .setup(move |app| {
+            let data = match folder {
+                Some(folder) => folder,
+                None => app.path().app_local_data_dir()?,
+            };
+            std::fs::create_dir_all(&data)?;
+            let stop = outbox.clone();
+            let _ = ctrlc::set_handler(move || {
+                let _ = stop.send(Message::Quit);
+            });
+            let actor = Actor::open(app.handle().clone(), outbox, data)?;
+            thread::Builder::new().name("multabs".into()).spawn(move || actor.run(inbox))?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("Multabs could not start");
+}

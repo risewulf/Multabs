@@ -1,0 +1,85 @@
+use maud::{Markup, PreEscaped, html};
+use multabs_core::{catalog, workspace::Account};
+
+const LINES: &[(&str, &str)] = &[
+    ("plus", "M8 3v10M3 8h10"),
+    ("close", "m4.5 4.5 7 7m0-7-7 7"),
+    ("back", "M10 3 5 8l5 5"),
+    ("forward", "m6 3 5 5-5 5"),
+    ("reload", "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"),
+    ("search", "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10Zm3.7-1.3L14 14"),
+    ("sidebar", "M4 2.8h8a2 2 0 0 1 2 2v6.4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4.8a2 2 0 0 1 2-2ZM6.3 2.8v10.4"),
+    ("assistant", "M4 2.8h8a2 2 0 0 1 2 2v4.6a2 2 0 0 1-2 2H8.6L5.4 13.800v-2.400H4a2 2 0 0 1-2-2V4.800a2 2 0 0 1 2-2ZM5.3 6h5.400M5.3 8.300h3.2"),
+    ("settings", "M2 5h6m4 0h2M2 11h2m4 0h6M10 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm-4 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"),
+    ("bell", "M8 2a3.7 3.7 0 0 0-3.7 3.700c0 3.5-1.5 4.8-1.5 4.800h10.400s-1.5-1.3-1.5-4.800A3.7 3.7 0 0 0 8 2ZM6.7 13a1.5 1.5 0 0 0 2.6 0"),
+    ("bell-off", "M5 3.600a3.7 3.7 0 0 1 6.7 2.100c0 1.3.2 2.3.5 3M10.5 10.500H2.800s1.5-1.3 1.5-4.800M6.7 13a1.5 1.5 0 0 0 2.6 0M2.5 2.500l11 11"),
+    ("star", "m8 2.2 1.8 3.6 4 .6-2.9 2.8.7 4L8 11.300l-3.6 1.9.7-4L2.2 6.400l4-.6Z"),
+    ("books", "M3 2.800h2.500v10.400H3ZM5.5 2.800H8v10.400H5.500ZM9.6 3.600l2.3-.7 2 9.8-2.3.6Z"),
+    ("more", "M3.5 8h0M8 8h0M12.5 8h0"),
+    ("muted", "M2.5 6v4H5l3.5 3V3L5 6H2.500Zm8.5.5 3 3m0-3-3 3"),
+    ("send", "M8 13V3M3.5 7.5 8 3l4.5 4.5"),
+    ("stop", "M4.5 4.500h7v7h-7Z"),
+    ("folder", "M2 4.500a1.5 1.5 0 0 1 1.5-1.500h2.700l1.5 1.800h4.800A1.5 1.5 0 0 1 14 6.300v5.200a1.5 1.5 0 0 1-1.5 1.500h-9A1.5 1.5 0 0 1 2 11.500Z"),
+    ("globe", "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12Zm0 0c1.6-1.5 2.4-3.5 2.4-6S9.6 3.5 8 2C6.4 3.5 5.6 5.5 5.6 8s.8 4.5 2.4 6ZM2.2 8h11.6"),
+    ("panes1", "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"),
+    ("panes2", "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v10"),
+    ("panes3", "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM6 3v10M10 3v10"),
+    ("panes4", "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 3v10M2 8h12"),
+];
+
+pub fn icon(name: &str) -> Markup {
+    let path = LINES.iter().find(|(n, _)| *n == name).map_or("", |(_, p)| p);
+    html! {
+        svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width=(if name == "more" { "2" } else { "1.5" })
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" { path d=(path) {} }
+    }
+}
+
+/// The logo, as in build/icon.svg.
+pub fn logo() -> Markup {
+    PreEscaped(include_str!("../../web/logo.svg").replace("<svg ", "<svg width=\"60\" height=\"60\" aria-hidden=\"true\" "))
+}
+
+fn brightness(color: &str) -> f64 {
+    let channel = |i: usize| {
+        let c = color.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map_or(0.0, |v| f64::from(v) / 255.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+}
+
+pub fn site_icon(site: Option<&str>, name: &str, picture: Option<&str>, size: u32) -> Markup {
+    let frame = format!("width:{size}px;height:{size}px;border-radius:{}px;font-size:{}px;", f64::from(size) * 0.27, f64::from(size) * 0.48);
+    let known = site.and_then(catalog::site);
+    if let (None, Some(picture)) = (known, picture) {
+        let inner = size * 68 / 100;
+        return html! { span.site-icon.plain style=(frame) { img src=(picture) alt="" width=(inner) height=(inner); } };
+    }
+    // Near-black brands would vanish on the dark theme, so they sit on a neutral tile instead.
+    let tone = known.map(|s| (s.color.as_str(), brightness(&s.color))).filter(|(_, b)| *b > 0.025);
+    let style = tone.map_or(String::new(), |(color, b)| format!("background:{color};color:{};", if b > 0.5 { "#15171B" } else { "#FFFFFF" }));
+    let inner = size * 58 / 100;
+    html! {
+        span.site-icon style=(frame + &style) {
+            @if let Some(path) = known.and_then(|s| s.path.as_ref()) {
+                svg viewBox="0 0 24 24" width=(inner) height=(inner) fill="currentColor" aria-hidden="true" { path d=(path) {} }
+            } @else {
+                (name.chars().next().unwrap_or('?').to_uppercase())
+            }
+        }
+    }
+}
+
+/// The site's logo and the account's colour: how two accounts of one site are told apart.
+pub fn account_icon(account: &Account, size: u32) -> Markup {
+    let dot = (f64::from(size) * 0.42).round();
+    if account.is_browser() {
+        let frame = format!("width:{size}px;height:{size}px;border-radius:{}px;", f64::from(size) * 0.27);
+        return html! { span.account-icon.bare { span.site-icon style=(frame) { (icon("globe")) } } };
+    }
+    html! {
+        span.account-icon style={ "--who:" (account.color) ";--dot:" (dot) "px" } {
+            (site_icon(account.site_id.as_deref(), &multabs_core::address::host(&account.url), account.icon.as_deref(), size))
+        }
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "identifier": "interface",
+  "description": "The interface sends what the user does.",
+  "webviews": ["interface"],
+  "permissions": ["allow-command", "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

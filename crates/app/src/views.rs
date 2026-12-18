@@ -1,0 +1,220 @@
+//! The websites on screen: one web view for each awake tab, each in the storage of its account.
+
+use crate::{Outbox, actor::Message, platform, sessions::Sessions, state::{Screen, State}};
+use multabs_core::geometry::{ASSISTANT_BAR, PANE_BAR, Rect};
+use multabs_core::settings::Provider;
+use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window,
+    webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder},
+};
+
+const SITE_SCRIPT: &str = concat!("(() => {\n", include_str!("../web/shortcuts.js"), "\n", include_str!("../web/site.js"), "\ndelete window.shortcut\n})()");
+const ASSISTANT_SITE: &str = "https://chatgpt.com/";
+/// Storage of the assistant's own website, apart from every account.
+const ASSISTANT_PROFILE: &str = "assistant";
+
+struct Live {
+    webview: Webview,
+    account: String,
+    muted: bool,
+    place: Option<Rect>,
+    hidden_since: Option<Instant>,
+}
+
+pub struct Views {
+    app: AppHandle,
+    window: Window,
+    outbox: Outbox,
+    live: HashMap<String, Live>,
+    assistant: Option<(Webview, Option<Rect>)>,
+}
+
+impl Views {
+    pub fn new(app: AppHandle, window: Window, outbox: Outbox) -> Self {
+        Self { app, window, outbox, live: HashMap::new(), assistant: None }
+    }
+
+    pub fn get(&self, tab: &str) -> Option<&Webview> {
+        self.live.get(tab).map(|l| &l.webview)
+    }
+
+    /// Makes the web views match the state: create, place, show, hide and close.
+    pub fn sync(&mut self, state: &mut State, sessions: &mut Sessions) {
+        self.live.retain(|id, live| {
+            let open = state.workspace.tab(id).is_some_and(|t| !t.url.is_empty());
+            if !open {
+                let _ = live.webview.close();
+            }
+            open
+        });
+
+        let mut places: HashMap<String, Rect> = HashMap::new();
+        let full = Rect { x: 0.0, y: 0.0, width: state.width, height: state.height };
+        if let Some(tab) = &state.fullscreen {
+            places.insert(tab.clone(), full);
+        } else if state.screen == Screen::Panes {
+            let shown = state.workspace.panes.iter().zip(state.layout().panes());
+            places.extend(shown.filter_map(|(tab, rect)| Some((tab.clone()?, rect.below(PANE_BAR)))));
+        }
+        for tab in places.keys() {
+            if !self.live.contains_key(tab) && self.create(tab, state, sessions).is_none() {
+                continue;
+            }
+        }
+        for (id, live) in &mut self.live {
+            let place = places.get(id).copied();
+            if place != live.place {
+                move_to(&live.webview, live.place, place);
+                live.place = place;
+            }
+            live.hidden_since = if place.is_some() { None } else { live.hidden_since.or_else(|| Some(Instant::now())) };
+            let muted = state.workspace.account(&live.account).is_some_and(|a| a.muted);
+            if muted != live.muted {
+                platform::set_muted(&live.webview, muted);
+                live.muted = muted;
+            }
+        }
+        self.sync_assistant(state, sessions);
+        state.status.retain(|id, _| self.live.contains_key(id));
+    }
+
+    fn create(&mut self, id: &str, state: &mut State, sessions: &mut Sessions) -> Option<()> {
+        let tab = state.workspace.tab(id)?;
+        let url = Url::parse(&tab.url).ok()?;
+        let account = tab.account_id.clone();
+        sessions.restore(&self.window, &account);
+        let builder = WebviewBuilder::new(format!("tab-{id}"), WebviewUrl::External(url)).initialization_script(SITE_SCRIPT);
+        let builder = self.follow(sessions.isolate(builder, &account), id);
+        let hidden = (LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
+        let webview = self.window.add_child(builder, hidden.0, hidden.1).ok()?;
+        self.live.insert(id.to_owned(), Live { webview, account, muted: false, place: None, hidden_since: None });
+        state.status.insert(id.to_owned(), crate::state::Status { loading: true, back: false, forward: false });
+        Some(())
+    }
+
+    /// What every website of a tab can do, and what it tells the app.
+    fn follow(&self, builder: WebviewBuilder<tauri::Wry>, tab: &str) -> WebviewBuilder<tauri::Wry> {
+        let say = |tab: &str| {
+            let (outbox, tab) = (self.outbox.clone(), tab.to_owned());
+            move |make: &dyn Fn(String) -> Message| {
+                let _ = outbox.send(make(tab.clone()));
+            }
+        };
+        let (title, load, opened, files) = (say(tab), say(tab), say(tab), self.outbox.clone());
+        let app = self.app.clone();
+        builder
+            .on_document_title_changed(move |_, text| title(&|tab| Message::Title { tab, title: text.clone() }))
+            .on_page_load(move |_, page| {
+                let loading = page.event() == PageLoadEvent::Started;
+                let url = page.url().to_string();
+                load(&|tab| Message::Loading { tab, loading, url: url.clone() });
+            })
+            .on_permission_request(|_, kind| match kind {
+                // The browser's own question is shown for the camera, the microphone, the position…
+                PermissionKind::Notifications => PermissionResponse::Allow,
+                _ => PermissionResponse::Default,
+            })
+            .on_new_window(move |url, features| {
+                // A window with a size is a sign-in popup and must stay one; anything else is a tab.
+                if features.size().is_none() && features.position().is_none() {
+                    if matches!(url.scheme(), "http" | "https") {
+                        opened(&|tab| Message::OpenedBy { tab, url: url.to_string() });
+                    }
+                    return NewWindowResponse::Deny;
+                }
+                static COUNT: AtomicU32 = AtomicU32::new(0);
+                let label = format!("popup-{}", COUNT.fetch_add(1, Ordering::Relaxed));
+                let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
+                let popup = WebviewWindowBuilder::new(&app, label, blank)
+                    .window_features(features)
+                    .title(url.host_str().unwrap_or("Multabs"))
+                    .on_document_title_changed(|window, title| {
+                        let _ = window.set_title(&title);
+                    })
+                    .build();
+                popup.map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window })
+            })
+            .on_download(move |webview, event| {
+                match event {
+                    DownloadEvent::Requested { url, destination } => {
+                        let folder = tauri::Manager::path(&webview).download_dir().unwrap_or_default();
+                        let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        *destination = folder.join(multabs_core::library::free_name(&name, |n| folder.join(n).exists()));
+                        let _ = files.send(Message::Download { url: url.to_string(), path: destination.display().to_string() });
+                    }
+                    DownloadEvent::Finished { url, success, .. } => {
+                        let _ = files.send(Message::Downloaded { url: url.to_string(), success });
+                    }
+                    _ => {}
+                }
+                true
+            })
+    }
+
+    fn sync_assistant(&mut self, state: &State, sessions: &mut Sessions) {
+        if state.settings.provider != Provider::Website {
+            if let Some((webview, _)) = self.assistant.take() {
+                let _ = webview.close();
+            }
+            return;
+        }
+        let visible = state.chat.open && state.fullscreen.is_none();
+        let place = state.layout().assistant().filter(|_| visible).map(|r| r.below(ASSISTANT_BAR));
+        if self.assistant.is_none() && place.is_some() {
+            sessions.restore(&self.window, ASSISTANT_PROFILE);
+            let url = WebviewUrl::External(Url::parse(ASSISTANT_SITE).expect("valid"));
+            let builder = sessions.isolate(WebviewBuilder::new("assistant", url), ASSISTANT_PROFILE);
+            self.assistant = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)).ok().map(|w| (w, None));
+        }
+        if let Some((webview, current)) = &mut self.assistant && *current != place {
+            move_to(webview, *current, place);
+            *current = place;
+        }
+    }
+
+    /// Writes the sessions of the accounts in use to disk.
+    pub fn save_sessions(&self, sessions: &mut Sessions) {
+        let mut done: Vec<&str> = Vec::new();
+        for live in self.live.values() {
+            if !done.contains(&live.account.as_str()) {
+                sessions.save(&live.account, &live.webview);
+                done.push(&live.account);
+            }
+        }
+        if let Some((webview, _)) = &self.assistant {
+            sessions.save(ASSISTANT_PROFILE, webview);
+        }
+    }
+
+    /// Unloads the tabs nobody has looked at for a while. Returns true if one was.
+    pub fn sleep(&mut self, minutes: u32) -> bool {
+        if minutes == 0 {
+            return false;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        let before = self.live.len();
+        self.live.retain(|_, live| {
+            let tired = live.hidden_since.is_some_and(|t| t.elapsed() > limit);
+            if tired {
+                let _ = live.webview.close();
+            }
+            !tired
+        });
+        self.live.len() != before
+    }
+}
+
+fn move_to(webview: &Webview, from: Option<Rect>, to: Option<Rect>) {
+    let Some(rect) = to else {
+        let _ = webview.hide();
+        return;
+    };
+    let _ = webview.set_bounds(tauri::Rect {
+        position: LogicalPosition::new(rect.x, rect.y).into(),
+        size: LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)).into(),
+    });
+    if from.is_none() {
+        let _ = webview.show();
+    }
+}

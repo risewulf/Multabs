@@ -1,6 +1,6 @@
 //! The sites Multabs knows by name.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 #[derive(Debug, Deserialize)]
@@ -14,7 +14,7 @@ pub struct Site {
     pub path: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category { Social, Messaging, Mail, Dev, Ai, Work, Video, Music, Games, Shops }
 

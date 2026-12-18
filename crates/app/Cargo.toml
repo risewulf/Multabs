@@ -1,0 +1,42 @@
+[package]
+name = "multabs"
+description = "All your accounts, side by side, in one window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+multabs-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+tauri = { version = "2.13", features = ["unstable", "tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+anthropic = "0.1"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+ctrlc = { version = "3", features = ["termination"] }
+futures-util = "0.3"
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+maud = "0.27"
+opener = { version = "0.8", features = ["reveal"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+sys-locale = "0.3"
+uuid = { version = "1", features = ["v4", "v5"] }
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.7"
+webview2-com = "0.39"
+windows-core = "0.62"
+
+[target.'cfg(not(windows))'.dependencies]
+notify-rust = "4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
