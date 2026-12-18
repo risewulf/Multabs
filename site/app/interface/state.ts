@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { translator, type Translate } from '../../shared/i18n.ts'
-import type { AppState, Bridge, Command } from '../../shared/types.ts'
+import { translator, type Translate } from '../shared/i18n.ts'
+import type { AppState, Bridge, Command } from '../shared/types.ts'
 
 declare global {
   interface Window {

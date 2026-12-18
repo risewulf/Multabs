@@ -101,6 +101,7 @@ texts! {
     assistant_empty: "Ask anything, or include the page to have it summarised or explained.", "Pose n’importe quelle question, ou joins la page pour la faire résumer ou expliquer.";
     assistant_setup: "Choose a model and, if needed, add your key in the settings.", "Choisis un modèle et, s’il le faut, ajoute ta clé dans les réglages.";
     assistant_source: "Assistant", "Assistant IA";
+    assistant_who: "Who answers", "Qui répond";
     assistant_source_hint: "ChatGPT opens in the side panel and needs no key. Ollama runs on your computer, for free. The others use your own key.", "ChatGPT s’ouvre dans le panneau et ne demande pas de clé. Ollama tourne sur ton ordinateur, gratuitement. Les autres utilisent ta propre clé.";
     api_key: "Key", "Clé";
     api_key_hint: "Kept in your system’s password store, never in a file.", "Gardée dans le coffre à mots de passe du système, jamais dans un fichier.";

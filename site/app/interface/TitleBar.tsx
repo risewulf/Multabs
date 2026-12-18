@@ -1,8 +1,8 @@
 import { useRef, useState, type PointerEvent } from 'react'
 import { AccountIcon, Icon, PanesIcon } from './icons.tsx'
 import { send, useShared } from './state.ts'
-import { bareTitle } from '../../shared/url.ts'
-import type { PaneCount, Tab } from '../../shared/types.ts'
+import { bareTitle } from '../shared/url.ts'
+import type { PaneCount, Tab } from '../shared/types.ts'
 
 const DRAG_THRESHOLD = 6
 

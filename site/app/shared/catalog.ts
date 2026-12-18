@@ -1,4 +1,4 @@
-import data from './catalog.json' with { type: 'json' }
+import data from '../../../crates/core/src/catalog.json' with { type: 'json' }
 import type { TextKey } from './i18n.ts'
 
 export type Site = { id: string; name: string; url: string; category: Category; color: string; path?: string }

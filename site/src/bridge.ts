@@ -1,8 +1,8 @@
-import { siteById } from '../../src/shared/catalog.ts'
-import { clampRatio } from '../../src/shared/geometry.ts'
-import { hostOf, normalizeUrl } from '../../src/shared/url.ts'
-import { addTab, closeTab, moveTab, setPaneCount, showTab } from '../../src/shared/workspace.ts'
-import type { Account, AppState, Bridge, Command, TabStatus } from '../../src/shared/types.ts'
+import { siteById } from '../app/shared/catalog.ts'
+import { clampRatio } from '../app/shared/geometry.ts'
+import { hostOf, normalizeUrl } from '../app/shared/url.ts'
+import { addTab, closeTab, moveTab, setPaneCount, showTab } from '../app/shared/workspace.ts'
+import type { Account, AppState, Bridge, Command, TabStatus } from '../app/shared/types.ts'
 
 const awake: TabStatus = { loading: false, canGoBack: false, canGoForward: false, unread: 0, audible: false, error: null, asleep: false }
 

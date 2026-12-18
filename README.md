@@ -13,9 +13,11 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 - **Any website.** A catalogue of 106 sites, plus any address you type.
 - **As many accounts as you like.** Cookies, storage and cache are separate for each one, and survive a restart.
 - **Up to four panes.** See several accounts at the same time, with Mac-style tabs you can reorder.
-- **Unread counts** on tabs and in the sidebar.
-- **Private.** You sign in on the real website. Sessions stay on your computer, and there is no Multabs server.
-- **Light and dark**, in English and French.
+- **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, or all of them with *Do not disturb*.
+- **A browser.** Search, favourites, history and downloads, with the search engine you prefer.
+- **An assistant.** ChatGPT in a side panel, a model running on your computer with Ollama, or Claude, OpenAI and Mistral with your own key.
+- **Go to anything.** Ctrl+K finds an account, a page or a site in a few letters.
+- **Private.** You sign in on the real website. Sessions stay on your computer, encrypted, and there is no Multabs server.
 
 ## Install
 
@@ -32,35 +34,38 @@ On macOS, use Cmd instead of Ctrl, except to switch tabs with Ctrl+Tab.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+T | Add an account |
+| Ctrl+K | Go to an account, a page or a site |
+| Ctrl+T | New tab |
 | Ctrl+W | Close the tab |
 | Ctrl+1 to Ctrl+9 | Go to a tab |
 | Ctrl+Tab | Next tab |
 | Ctrl+Alt+1 to Ctrl+Alt+4 | Number of panes |
 | Ctrl+Alt+S | Show or hide names in the sidebar |
+| Ctrl+Alt+A | Open or close the assistant |
 
 ## Develop
 
-Needs Node.js 22.18 or later.
+Multabs is written in Rust with [Tauri](https://tauri.app). It uses the web engine of the system: WebView2 on Windows, WebKit on macOS and Linux. Install Rust 1.95 or later and the [Tauri prerequisites](https://tauri.app/start/prerequisites/), then:
 
 ```bash
-npm install
-npm run dev
+cargo run
 ```
 
 | Command | What it does |
 | --- | --- |
-| `npm test` | Runs the unit tests |
-| `npm run typecheck` | Checks the types |
-| `npm run dist` | Builds the installer for your system in `dist/app` |
-| `npm run site:dev` | Runs the website locally |
-| `npm run catalog` | Rebuilds the site catalogue from `scripts/catalog-source.json` |
+| `cargo test` | Runs the unit tests |
+| `npx @tauri-apps/cli build` | Builds the installer, from `crates/app` |
+| `node tests/restart.mjs <app>` | Checks that a built app keeps people signed in |
 
-`src/main` holds the window and the website views, `src/renderer` the interface, and `src/shared` the logic both use. The website in `site` runs the same interface as a live demo.
+| Folder | What is in it |
+| --- | --- |
+| `crates/core` | Accounts, panes, addresses, notifications: everything that needs no window |
+| `crates/app` | The window, the websites, the interface (`src/ui`) and the assistant |
+| `site` | The website and its live demo, built with `npm run build` |
 
 ### Add a site to the catalogue
 
-Add a line to `scripts/catalog-source.json`, then run `npm run catalog`. To suggest a site for everyone, [open an issue](https://github.com/risewulf/Multabs/issues).
+Add a line to `site/catalog-source.json`, then run `npm run catalog` in `site`. To suggest a site for everyone, [open an issue](https://github.com/risewulf/Multabs/issues).
 
 ## Licence
 

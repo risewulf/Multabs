@@ -1,8 +1,8 @@
 import { AccountIcon, Icon } from './icons.tsx'
 import { send, useShared } from './state.ts'
-import { siteById } from '../../shared/catalog.ts'
-import { hostOf } from '../../shared/url.ts'
-import type { Account } from '../../shared/types.ts'
+import { siteById } from '../shared/catalog.ts'
+import { hostOf } from '../shared/url.ts'
+import type { Account } from '../shared/types.ts'
 
 const siteName = (account: Account) => siteById.get(account.siteId ?? '')?.name ?? hostOf(account.url)
 

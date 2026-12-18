@@ -9,51 +9,70 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  LIBRARIES: libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev libxdo-dev patchelf
+
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npm run site:build
+        with: { node-version: 24, cache: npm, cache-dependency-path: site/package-lock.json }
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES
+      - run: rustup update stable && rustup component add clippy
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: npm ci && npm run build
+        working-directory: site
 
   # Started by hand from the Actions tab. The installers are then attached to a release.
   package:
-    needs: check
     if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - { os: windows-latest, name: windows-x64, bundles: nsis }
+          - { os: ubuntu-24.04, name: linux, bundles: 'deb,appimage' }
+          - { os: macos-latest, name: mac-arm64, bundles: dmg, target: aarch64-apple-darwin }
+          - { os: macos-latest, name: mac-x64, bundles: dmg, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run dist
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      # An installer that signs people out must never be published.
-      - if: runner.os == 'Windows'
-        run: node tests/restart.mjs dist/app/win-unpacked/Multabs.exe --expect
+        with: { node-version: 24 }
       - if: runner.os == 'Linux'
-        run: xvfb-run -a node tests/restart.mjs dist/app/linux-unpacked/multabs --expect
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.os }}
-          path: |
-            dist/app/Multabs-*.exe
-            dist/app/Multabs-*.dmg
-            dist/app/Multabs-*.AppImage
-            dist/app/Multabs-*.deb
-          if-no-files-found: error
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES xvfb xauth dbus-x11 gnome-keyring
+      - run: rustup update stable
+      - if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      - run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+        working-directory: crates/app
+      - name: Gather the installers
+        shell: bash
+        run: |
+          mkdir files
+          for file in target/release/bundle/*/* target/*/release/bundle/*/*; do
+            case "$file" in
+              *.exe) cp "$file" files/Multabs-windows-x64.exe ;;
+              *.dmg) cp "$file" files/Multabs-${{ matrix.name }}.dmg ;;
+              *.AppImage) cp "$file" files/Multabs-linux-x86_64.AppImage ;;
+              *.deb) cp "$file" files/Multabs-linux-amd64.deb ;;
+            esac
+          done
+          ls -l files
+      # An installer that signs people out must never be published, so the installed app is tested.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process files/Multabs-windows-x64.exe -ArgumentList '/S' -Wait
+          node tests/restart.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./files/Multabs-linux-amd64.deb
+          dbus-run-session -- xvfb-run -a node tests/restart.mjs /usr/bin/multabs --expect
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: '${{ matrix.name }}', path: files, if-no-files-found: error }

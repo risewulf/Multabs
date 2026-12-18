@@ -36,7 +36,7 @@ async function site() {
 
 async function start(data, seen) {
   for (const key of Object.keys(seen)) delete seen[key]
-  const child = spawn(app, windows ? [] : ['--no-sandbox'], { env: { ...process.env, MULTABS_DATA: data }, stdio: 'ignore' })
+  const child = spawn(app, [], { env: { ...process.env, MULTABS_DATA: data }, stdio: 'ignore' })
   for (let i = 0; i < 200 && seen.storage === undefined; i++) await wait(100)
   return child
 }

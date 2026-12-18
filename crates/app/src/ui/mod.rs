@@ -323,11 +323,16 @@ fn file_name(path: &str) -> String {
 /// Text from the assistant as HTML. It is never trusted: its own HTML, images and odd links are dropped.
 fn markdown(text: &str) -> Markup {
     use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html::push_html};
+    let mut address = None;
     let events = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).filter_map(|event| match event {
         Event::Html(html) | Event::InlineHtml(html) => Some(Event::Text(html)),
         // Links are shown with their address, for the user to open on purpose.
-        Event::Start(Tag::Link { dest_url, .. }) => Some(Event::Text(CowStr::from(format!("({dest_url}) ")))),
-        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
+        Event::Start(Tag::Link { dest_url, .. }) => {
+            address = Some(dest_url);
+            None
+        }
+        Event::End(TagEnd::Link) => address.take().map(|url| Event::Text(CowStr::from(format!(" ({url})")))),
+        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
         other => Some(other),
     });
     let mut out = String::new();
@@ -335,3 +340,15 @@ fn markdown(text: &str) -> Markup {
     PreEscaped(out)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::markdown;
+
+    #[test]
+    fn answers_cannot_put_code_in_the_interface() {
+        let html = markdown("Hi **you** <img src=x onerror=alert(1)>\n\n<script>alert(1)</script>\n\n![x](https://a.b/c.png) [here](javascript:alert(1))").into_string();
+        assert!(html.contains("<strong>you</strong>") && html.contains("here (javascript:alert(1))"));
+        assert!(!html.contains("<img") && !html.contains("<script") && !html.contains("<a "), "{html}");
+    }
+}

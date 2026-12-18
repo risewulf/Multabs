@@ -2,7 +2,7 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { CATEGORIES, SITES } from '../src/shared/catalog.ts'
+import { CATEGORIES, SITES } from './app/shared/catalog.ts'
 import { words } from './src/words.ts'
 
 const here = import.meta.dirname

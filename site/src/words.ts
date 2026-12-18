@@ -1,4 +1,4 @@
-import type { Category } from '../../src/shared/catalog.ts'
+import type { Category } from '../app/shared/catalog.ts'
 
 type Words = {
   text: Record<

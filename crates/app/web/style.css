@@ -141,7 +141,7 @@ h2 { font-size: 13px; font-weight: 600; }
 .address input:focus { color: var(--ink); }
 .starred { color: var(--accent); }
 .starred svg { fill: currentColor; }
-.pane-view { position: fixed; border-radius: 10px; background: var(--raised); overflow: auto; }
+.pane-view { position: fixed; border-radius: 4px; background: var(--raised); overflow: auto; }
 .pane.focused .pane-view { box-shadow: 0 0 0 2px var(--who); }
 .divider { position: fixed; cursor: col-resize; touch-action: none; border-radius: 4px; }
 .divider::after { content: ''; position: absolute; inset: calc(50% - 18px) 2px; border-radius: 2px; background: var(--quiet); transition: background-color 120ms; }
@@ -236,9 +236,10 @@ input::placeholder { color: var(--soft); opacity: 1; }
 .line > b, .line > span:not(.account-icon, .site-icon, .round) { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line small { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--soft); }
 .alert { min-height: 58px; }
-.alert b, .alert span > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.labelled { display: flex; align-items: center; gap: 12px; font-weight: 500; }
+.alert b, .alert > span > span:not(.site-icon) { display: block; overflow: hidden; text-overflow: ellipsis; }
 .alert b { font-weight: 560; }
-.alert span > span { color: var(--soft); font-weight: 400; }
+.alert > span > span:not(.site-icon) { color: var(--soft); font-weight: 400; }
 .alert.new b::after { content: ''; display: inline-block; width: 7px; height: 7px; margin-left: 8px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 .round { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--soft); background: var(--press); }
 

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { AccountIcon, Icon } from './icons.tsx'
 import { send, useShared } from './state.ts'
-import { GAP, PANE_BAR, SIDEBAR_CLOSED, SIDEBAR_OPEN, clampRatio, paneRects, viewRect, type Rect } from '../../shared/geometry.ts'
-import { hostOf, normalizeUrl } from '../../shared/url.ts'
-import type { Account, Tab } from '../../shared/types.ts'
+import { GAP, PANE_BAR, SIDEBAR_CLOSED, SIDEBAR_OPEN, clampRatio, paneRects, viewRect, type Rect } from '../shared/geometry.ts'
+import { hostOf, normalizeUrl } from '../shared/url.ts'
+import type { Account, Tab } from '../shared/types.ts'
 
 const place = (r: Rect) => ({ left: r.x, top: r.y, width: r.width, height: r.height })
 

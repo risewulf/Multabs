@@ -1,4 +1,4 @@
-// Writes src/shared/catalog.json from catalog-source.json and the simple-icons package.
+// Writes crates/core/src/catalog.json, read by the app and the website, from catalog-source.json and the simple-icons package.
 // Run it with `npm run catalog` after editing the source list.
 import { readFileSync, writeFileSync } from 'node:fs'
 import * as icons from 'simple-icons'
@@ -17,5 +17,5 @@ for (const [category, entries] of Object.entries(source)) {
 }
 const ids = new Set(sites.map((s) => s.id))
 if (ids.size !== sites.length) throw new Error('Duplicate site id')
-writeFileSync(new URL('../src/shared/catalog.json', import.meta.url), JSON.stringify(sites, null, 1) + '\n')
+writeFileSync(new URL('../crates/core/src/catalog.json', import.meta.url), JSON.stringify(sites, null, 1) + '\n')
 console.log(`${sites.length} sites, ${lettered.length} without a logo: ${lettered.join(', ')}`)

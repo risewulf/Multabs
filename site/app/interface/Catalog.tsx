@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { AccountIcon, Icon, Mark, SiteIcon } from './icons.tsx'
 import { send, useShared } from './state.ts'
-import { ACCOUNT_COLORS, CATEGORIES, searchSites, siteById, type Category, type Site } from '../../shared/catalog.ts'
-import { hostOf, normalizeUrl } from '../../shared/url.ts'
-import type { Account } from '../../shared/types.ts'
+import { ACCOUNT_COLORS, CATEGORIES, searchSites, siteById, type Category, type Site } from '../shared/catalog.ts'
+import { hostOf, normalizeUrl } from '../shared/url.ts'
+import type { Account } from '../shared/types.ts'
 
 type Choice = { siteId: string | null; url: string }
 

@@ -5,7 +5,7 @@ import { SettingsScreen } from './Settings.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { StateContext, makeShared, send, useAppState } from './state.ts'
 import { TitleBar } from './TitleBar.tsx'
-import { SIDEBAR_CLOSED, SIDEBAR_OPEN, TITLEBAR } from '../../shared/geometry.ts'
+import { SIDEBAR_CLOSED, SIDEBAR_OPEN, TITLEBAR } from '../shared/geometry.ts'
 
 export function Root() {
   const state = useAppState()

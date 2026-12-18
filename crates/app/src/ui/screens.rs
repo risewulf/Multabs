@@ -204,8 +204,9 @@ pub fn alerts(state: &State) -> Markup {
     let t = state.texts;
     html! {
         div #alerts .sheet.page-sheet {
-            header.sheet-head { h1 { (t.notifications) } (switch(t.do_not_disturb, state.settings.do_not_disturb, t.yes, t.no, Change::DoNotDisturb)) }
-            p.hint { (t.do_not_disturb_hint) }
+            header.sheet-head { h1 { (t.notifications) }
+                div.labelled { (t.do_not_disturb) (switch(t.do_not_disturb, state.settings.do_not_disturb, t.yes, t.no, Change::DoNotDisturb)) } }
+            @if state.settings.do_not_disturb { p.hint { (t.do_not_disturb_hint) } }
             @if state.alerts.list.is_empty() { p.hint { (t.no_notification) } }
             div.list { @for (index, alert) in state.alerts.list.iter().enumerate() {
                 @if let Some(account) = state.workspace.account(&alert.account_id) {
@@ -274,7 +275,7 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
             (row(t.engine, "", choice(t.engine, &engines)))
             (row(t.keep_history, "", switch(t.keep_history, s.keep_history, t.yes, t.no, Change::KeepHistory)))
             h2 { (t.assistant_source) }
-            (row(t.assistant_source, t.assistant_source_hint, choice(t.assistant_source, &providers)))
+            (row(t.assistant_who, t.assistant_source_hint, choice(t.assistant_who, &providers)))
             @if s.provider != Provider::Website {
                 form #key .key data-form=(json(&Command::SaveKey { fields: Default::default() })) {
                     @if s.provider.needs_key() {

@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react'
 import logo from './logo.svg'
-import { siteById } from '../../shared/catalog.ts'
-import { hostOf } from '../../shared/url.ts'
-import type { Account } from '../../shared/types.ts'
+import { siteById } from '../shared/catalog.ts'
+import { hostOf } from '../shared/url.ts'
+import type { Account } from '../shared/types.ts'
 
 const line = (children: ReactNode, size = 16) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"

@@ -9,7 +9,12 @@ use tauri::{
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder},
 };
 
-const SITE_SCRIPT: &str = concat!("(() => {\n", include_str!("../web/shortcuts.js"), "\n", include_str!("../web/site.js"), "\ndelete window.shortcut\n})()");
+const SITE_SCRIPT: &str = concat!(
+    "(() => {\n", include_str!("../web/shortcuts.js"),
+    // The website must not find it, but the script below still needs it.
+    "\nconst shortcut = window.shortcut\ndelete window.shortcut\n",
+    include_str!("../web/site.js"), "\n})()",
+);
 const ASSISTANT_SITE: &str = "https://chatgpt.com/";
 /// Storage of the assistant's own website, apart from every account.
 const ASSISTANT_PROFILE: &str = "assistant";
@@ -138,7 +143,10 @@ impl Views {
             .on_download(move |webview, event| {
                 match event {
                     DownloadEvent::Requested { url, destination } => {
-                        let folder = tauri::Manager::path(&webview).download_dir().unwrap_or_default();
+                        let paths = tauri::Manager::path(&webview);
+                        // Some Linux systems name no download folder.
+                        let folder = paths.download_dir().or_else(|_| paths.home_dir().map(|h| h.join("Downloads"))).unwrap_or_else(|_| std::env::temp_dir());
+                        let _ = std::fs::create_dir_all(&folder);
                         let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         *destination = folder.join(multabs_core::library::free_name(&name, |n| folder.join(n).exists()));
                         let _ = files.send(Message::Download { url: url.to_string(), path: destination.display().to_string() });

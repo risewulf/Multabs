@@ -1,5 +1,5 @@
 import { send, useShared } from './state.ts'
-import type { Settings } from '../../shared/types.ts'
+import type { Settings } from '../shared/types.ts'
 
 function Choice<K extends keyof Settings>({ setting, label, options }: {
   setting: K
