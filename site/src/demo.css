@@ -1,0 +1,40 @@
+/* Sample pages shown in the panes, and the small-screen fit of the window. */
+.page { position: fixed; border-radius: 10px; overflow: hidden; background: light-dark(#fff, #16181d); container-type: inline-size; }
+.pg { height: 100%; font-size: 14px; line-height: 1.45; }
+.pg h3 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+.pg small { color: var(--soft); font-size: 12px; }
+.chat { display: grid; grid-template-columns: 148px 1fr; grid-template-rows: 100%; }
+.chat ul { list-style: none; padding: 14px 8px; background: light-dark(#f0f1f4, #111317); }
+.chat li { padding: 6px 10px; border-radius: 7px; color: var(--soft); }
+.chat li.on { background: var(--lifted); color: var(--ink); font-weight: 560; }
+.feed { padding: 16px; display: flex; flex-direction: column; gap: 14px; justify-content: flex-end; min-width: 0; min-height: 0; overflow: hidden; }
+.msg { flex: none; display: flex; gap: 12px; }
+.msg i { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 650; color: #15171b; }
+.write { flex: none; margin-top: 4px; padding: 11px 14px; border-radius: 10px; background: var(--raised); color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.repo, .mail { padding: 20px; }
+.repo .branch { margin: 4px 0 16px; color: var(--soft); }
+.repo .branch b { color: var(--ink); background: var(--raised); padding: 3px 9px; border-radius: 6px; font-weight: 560; margin-right: 8px; }
+.files p, .mail p { display: grid; grid-template-columns: minmax(96px, 0.8fr) 2fr auto; gap: 14px; padding: 10px 12px; margin: 0 -12px; border-radius: 8px; }
+.files p:hover, .mail p:hover { background: var(--raised); }
+.files b, .mail b { font-weight: 500; }
+.files span, .mail span { color: var(--soft); }
+.files :is(b, span), .mail :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail h3 { margin-bottom: 10px; }
+.mail .fresh b, .mail .fresh span { color: var(--ink); font-weight: 650; }
+.other { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+.other p { max-width: 34ch; color: var(--soft); }
+@container (max-width: 430px) {
+  .chat { grid-template-columns: 1fr; }
+  .chat ul { display: none; }
+  .files p, .mail p { grid-template-columns: 1fr auto; row-gap: 0; }
+  .files span, .mail span { grid-row: 2; grid-column: 1 / -1; }
+}
+.compact .titlebar { padding-left: 12px; gap: 4px; }
+.compact .lights { margin-right: 4px; gap: 6px; }
+.compact .lights + .tool, .compact .segmented button:nth-child(n + 3), .compact .drag-space { display: none; }
+.compact .tabs { flex: 1; }
+.compact .tab { min-width: 40px; }
+.compact .tab.front { flex: 1 0 104px; }
+.compact .segmented { margin-left: auto; }
+.compact .pane-nav { display: none; }
+.compact .pane-bar { grid-template-columns: 1fr; justify-items: center; }

@@ -1,0 +1,73 @@
+<header class="top">
+  <a class="brand" href="{{home}}" aria-label="Multabs"><img src="/icon.svg" width="36" height="36" alt="" />Multabs</a>
+  <nav>
+    <a href="#sessions">{{navSessions}}</a>
+    <a href="#sites">{{navSites}}</a>
+    <a href="#questions">{{navQuestions}}</a>
+    <a href="https://github.com/risewulf/Multabs">GitHub</a>
+    <a href="{{otherHref}}" hreflang="{{otherLang}}">{{otherName}}</a>
+  </nav>
+</header>
+<main>
+  <section class="hero">
+    <div class="window"><iframe src="/demo/#{{lang}}" title="{{demoTitle}}"></iframe></div>
+    <div class="hero-line">
+      <p class="lead">{{lead}}</p>
+      <a class="button" href="https://github.com/risewulf/Multabs/releases">{{download}}</a>
+    </div>
+    <h1 class="monument">Multabs</h1>
+  </section>
+
+  <section class="plate" id="sessions">
+    <div class="plate-view" aria-live="off">{{plates}}</div>
+    <div class="plate-text">
+      <div class="plate-tabs" role="group" aria-label="{{platesLabel}}">{{tabs}}</div>
+      <div>
+        <h2>{{plateTitle}}</h2>
+        <p>{{plateText}}</p>
+      </div>
+      <div class="cells">
+        <a href="https://github.com/risewulf/Multabs/releases">{{cellDownload}}</a>
+        <a href="https://github.com/risewulf/Multabs">{{cellCode}}</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="index" id="features">
+    <h2>{{featuresTitle}}</h2>
+    <div class="columns">{{features}}<p class="note" aria-hidden="true">{{featuresHint}}</p></div>
+  </section>
+
+  <section class="poster" id="sites">
+    <h2>{{listTitle}}</h2>
+    <ul>{{list}}<li><span>{{listOwn}}</span><small>{{listOwnNote}}</small></li></ul>
+  </section>
+
+  <section class="faq" id="questions">
+    <h2>{{faqTitle}}</h2>
+    {{faq}}
+  </section>
+
+  <section class="band">
+    <a href="https://github.com/risewulf/Multabs/releases">
+      <h2 class="band-note">{{ctaNote}}</h2>
+      <svg viewBox="0 0 48 48" width="48" height="48" fill="none" stroke="currentColor" stroke-width="5" aria-hidden="true"><path d="M10 38 38 10M14 10h24v24" /></svg>
+      <span class="band-word">{{ctaWord}}</span>
+    </a>
+  </section>
+</main>
+<footer>
+  <div class="foot-top">
+    <div>
+      <h2>{{footTitle}}</h2>
+      <a class="button" href="https://github.com/risewulf/Multabs">{{footButton}}</a>
+    </div>
+    <ul>
+      <li><a href="https://github.com/risewulf/Multabs/releases">{{footReleases}}</a></li>
+      <li><a href="https://github.com/risewulf/Multabs/issues">{{footIssues}}</a></li>
+      <li><a href="{{otherHref}}" hreflang="{{otherLang}}">{{otherName}}</a></li>
+    </ul>
+  </div>
+  <p class="legal"><span>{{legal}}</span><span>{{marks}}</span></p>
+  <p class="cropped" aria-hidden="true">Multabs</p>
+</footer>
