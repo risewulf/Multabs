@@ -87,6 +87,11 @@ impl Layout {
 }
 
 impl Rect {
+    /// What is left above a bar of the given height.
+    pub fn above(self, bar: f64) -> Self {
+        Self { height: (self.height - bar).max(0.0), ..self }
+    }
+
     /// What is left under a bar of the given height.
     pub fn below(self, bar: f64) -> Self {
         Self { y: self.y + bar, height: (self.height - bar).max(0.0), ..self }

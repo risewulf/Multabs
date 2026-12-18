@@ -2,7 +2,6 @@
 
 use crate::{Outbox, actor::Message, platform, sessions::Sessions, state::{Screen, State}};
 use multabs_core::geometry::{ASSISTANT_BAR, PANE_BAR, Rect};
-use multabs_core::settings::Provider;
 use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window,
@@ -15,8 +14,7 @@ const SITE_SCRIPT: &str = concat!(
     "\nconst shortcut = window.shortcut\ndelete window.shortcut\n",
     include_str!("../web/site.js"), "\n})()",
 );
-const ASSISTANT_SITE: &str = "https://chatgpt.com/";
-/// Storage of the assistant's own website, apart from every account.
+/// Storage of the assistant's websites, apart from every account.
 const ASSISTANT_PROFILE: &str = "assistant";
 
 struct Live {
@@ -27,12 +25,18 @@ struct Live {
     hidden_since: Option<Instant>,
 }
 
+struct Assistant {
+    webview: Webview,
+    site: &'static str,
+    place: Option<Rect>,
+}
+
 pub struct Views {
     app: AppHandle,
     window: Window,
     outbox: Outbox,
     live: HashMap<String, Live>,
-    assistant: Option<(Webview, Option<Rect>)>,
+    assistant: Option<Assistant>,
 }
 
 impl Views {
@@ -116,8 +120,7 @@ impl Views {
             }
         };
         let (title, load, opened, files) = (say(tab), say(tab), say(tab), self.outbox.clone());
-        let app = self.app.clone();
-        builder
+        self.popups(builder, move |url| opened(&|tab| Message::OpenedBy { tab, url: url.clone() }))
             .on_document_title_changed(move |_, text| title(&|tab| Message::Title { tab, title: text.clone() }))
             .on_page_load(move |_, page| {
                 let loading = page.event() == PageLoadEvent::Started;
@@ -128,26 +131,6 @@ impl Views {
                 // The browser's own question is shown for the camera, the microphone, the position…
                 PermissionKind::Notifications => PermissionResponse::Allow,
                 _ => PermissionResponse::Default,
-            })
-            .on_new_window(move |url, features| {
-                // A window with a size is a sign-in popup and must stay one; anything else is a tab.
-                if features.size().is_none() && features.position().is_none() {
-                    if matches!(url.scheme(), "http" | "https") {
-                        opened(&|tab| Message::OpenedBy { tab, url: url.to_string() });
-                    }
-                    return NewWindowResponse::Deny;
-                }
-                static COUNT: AtomicU32 = AtomicU32::new(0);
-                let label = format!("popup-{}", COUNT.fetch_add(1, Ordering::Relaxed));
-                let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
-                let popup = WebviewWindowBuilder::new(&app, label, blank)
-                    .window_features(features)
-                    .title(url.host_str().unwrap_or("Multabs"))
-                    .on_document_title_changed(|window, title| {
-                        let _ = window.set_title(&title);
-                    })
-                    .build();
-                popup.map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window })
             })
             .on_download(move |webview, event| {
                 match event {
@@ -169,28 +152,61 @@ impl Views {
             })
     }
 
+    /// Sign-in popups open as windows that share the page's storage. Other links go to `tab`.
+    fn popups(&self, builder: WebviewBuilder<tauri::Wry>, tab: impl Fn(String) + Send + 'static) -> WebviewBuilder<tauri::Wry> {
+        let app = self.app.clone();
+        builder
+        .on_new_window(move |url, features| {
+            // A window with a size is a sign-in popup and must stay one; anything else is a tab.
+            if features.size().is_none() && features.position().is_none() {
+                if matches!(url.scheme(), "http" | "https") {
+                    tab(url.to_string());
+                }
+                return NewWindowResponse::Deny;
+            }
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let label = format!("popup-{}", COUNT.fetch_add(1, Ordering::Relaxed));
+            let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
+            let popup = WebviewWindowBuilder::new(&app, label, blank)
+                .window_features(features)
+                .title(url.host_str().unwrap_or("Multabs"))
+                .on_document_title_changed(|window, title| {
+                    let _ = window.set_title(&title);
+                })
+                .build();
+            popup.map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window })
+        })
+    }
+
     fn sync_assistant(&mut self, state: &State, sessions: &mut Sessions) {
-        if state.settings.provider != Provider::Website {
-            if let Some((webview, _)) = self.assistant.take() {
-                sessions.release(ASSISTANT_PROFILE, &webview);
-                let _ = webview.close();
+        let Some(site) = state.settings.provider.site() else {
+            if let Some(assistant) = self.assistant.take() {
+                sessions.release(ASSISTANT_PROFILE, &assistant.webview);
+                let _ = assistant.webview.close();
             }
             return;
-        }
-        let visible = state.chat.open && state.fullscreen.is_none();
-        let place = state.layout().assistant().filter(|_| visible).map(|r| r.below(ASSISTANT_BAR));
+        };
+        let place = state.layout().assistant().filter(|_| state.fullscreen.is_none()).map(|r| r.below(ASSISTANT_BAR).above(ASSISTANT_BAR));
         if self.assistant.is_none() && place.is_some() {
             let keeper = sessions.restore(&self.window, ASSISTANT_PROFILE);
-            let url = WebviewUrl::External(Url::parse(ASSISTANT_SITE).expect("valid"));
+            let outbox = self.outbox.clone();
+            let url = WebviewUrl::External(Url::parse(site).expect("checked by a test"));
             let builder = sessions.isolate(WebviewBuilder::new("assistant", url), ASSISTANT_PROFILE);
-            self.assistant = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)).ok().map(|w| (w, None));
+            let builder = self.popups(builder, move |url| drop(outbox.send(Message::OpenInBrowser(url))));
+            let webview = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
             if let Some(keeper) = keeper {
                 let _ = keeper.close();
             }
+            self.assistant = webview.ok().map(|webview| Assistant { webview, site, place: None });
         }
-        if let Some((webview, current)) = &mut self.assistant && *current != place {
-            move_to(webview, *current, place);
-            *current = place;
+        let Some(assistant) = &mut self.assistant else { return };
+        if assistant.site != site {
+            let _ = assistant.webview.navigate(Url::parse(site).expect("checked by a test"));
+            assistant.site = site;
+        }
+        if assistant.place != place {
+            move_to(&assistant.webview, assistant.place, place);
+            assistant.place = place;
         }
     }
 
@@ -203,8 +219,8 @@ impl Views {
                 done.push(&live.account);
             }
         }
-        if let Some((webview, _)) = &self.assistant {
-            sessions.save(ASSISTANT_PROFILE, webview);
+        if let Some(assistant) = &self.assistant {
+            sessions.save(ASSISTANT_PROFILE, &assistant.webview);
         }
     }
 

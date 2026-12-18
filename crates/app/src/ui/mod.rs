@@ -112,7 +112,7 @@ fn titlebar(state: &State) -> Markup {
                     }
                 }
             }
-            button.tool.switch title=(t.assistant) aria-label=(t.assistant) aria-pressed=(state.chat.open) data-do=(json(&Command::ToggleAssistant)) { (icon("assistant")) }
+            button.tool.switch title=(t.assistant) aria-label=(t.assistant) aria-pressed=(state.settings.assistant_open) data-do=(json(&Command::ToggleAssistant)) { (icon("assistant")) }
         }
     }
 }

@@ -66,7 +66,7 @@ const fr: Words = {
       items: [
         ['Jusqu’à quatre panneaux', 'Un, deux, trois ou quatre sites visibles en même temps.'],
         ['Un vrai navigateur', 'Recherche, favoris, historique et téléchargements sont inclus.'],
-        ['Un assistant IA', 'ChatGPT dans un panneau, Ollama sur ton ordinateur, ou ta propre clé.'],
+        ['Un assistant IA', 'Claude, ChatGPT, Gemini ou Le Chat dans un panneau, avec ton compte.'],
         ['Messages non lus', 'Le nombre s’affiche sur l’onglet et dans la barre de côté.'],
         ['Clair ou sombre', 'Suit ton système, ou ce que tu choisis.'],
         ['Raccourcis clavier', 'Ctrl+K pour aller partout, Ctrl+1 à 9 pour les onglets.'],
@@ -145,7 +145,7 @@ const en: Words = {
       items: [
         ['Up to four panes', 'One, two, three or four sites visible at the same time.'],
         ['A real browser', 'Search, favourites, history and downloads are included.'],
-        ['An AI assistant', 'ChatGPT in a side panel, Ollama on your computer, or your own key.'],
+        ['An AI assistant', 'Claude, ChatGPT, Gemini or Le Chat in a side panel, with your account.'],
         ['Unread messages', 'The count shows on the tab and in the sidebar.'],
         ['Light or dark', 'Follows your system, or what you choose.'],
         ['Keyboard shortcuts', 'Ctrl+K to go anywhere, Ctrl+1 to 9 for tabs.'],

@@ -1,7 +1,7 @@
 //! The assistant, on the right of the window.
 
 use super::{icon, json, markdown, place, tool};
-use crate::state::{Command, Line, Page, Problem, State};
+use crate::state::{Change, Command, Line, Page, Problem, State};
 use maud::{Markup, html};
 use multabs_core::{geometry::Rect, settings::Provider, text::fill};
 
@@ -10,13 +10,25 @@ pub fn assistant(state: &State, rect: Rect) -> Markup {
     html! {
         aside #assistant .assistant style=(place(rect)) aria-label=(t.assistant) {
             header {
-                h2 { (provider.name()) }
-                @if provider != Provider::Website { (tool("plus", t.new_chat, &Command::NewChat)) }
+                @if provider.site().is_some() {
+                    div.choice.who-answers role="group" aria-label=(t.assistant_account) {
+                        @for site in Provider::SITES {
+                            button aria-pressed=(provider == site) data-do=(json(&Command::Set { change: Change::Provider(site) })) { (site.name()) }
+                        }
+                    }
+                } @else {
+                    h2 { (provider.name()) }
+                    (tool("plus", t.new_chat, &Command::NewChat))
+                }
                 (tool("settings", t.settings, &Command::Show { screen: Page::Settings }))
                 (tool("close", t.close, &Command::ToggleAssistant))
             }
-            // The website's own page covers the rest.
-            @if provider != Provider::Website { (conversation(state)) }
+            // The website covers everything between this bar and the one below.
+            @if provider.site().is_none() { (conversation(state)) } @else {
+                div.copy-bar {
+                    button.include title=(t.copy_page_hint) aria-live="polite" data-do=(json(&Command::CopyPage)) { (if state.chat.copied { t.page_copied } else { t.copy_page }) }
+                }
+            }
         }
     }
 }

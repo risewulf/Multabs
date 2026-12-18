@@ -15,7 +15,7 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 - **Up to four panes.** See several accounts at the same time, with Mac-style tabs you can reorder.
 - **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, or all of them with *Do not disturb*.
 - **A browser.** Search, favourites, history and downloads, with the search engine you prefer.
-- **An assistant.** ChatGPT in a side panel, a model running on your computer with Ollama, or Claude, OpenAI and Mistral with your own key.
+- **An assistant.** Claude, ChatGPT, Gemini or Le Chat in a side panel, signed in with your own account. Or a model running on your computer with Ollama, or your own key.
 - **Go to anything.** Ctrl+K finds an account, a page or a site in a few letters.
 - **Private.** You sign in on the real website. Sessions stay on your computer, encrypted, and there is no Multabs server.
 

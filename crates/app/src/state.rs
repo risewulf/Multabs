@@ -88,6 +88,7 @@ pub enum Command {
     Ask { #[serde(default)] fields: Fields },
     IncludePage { on: bool },
     StopAnswer,
+    CopyPage,
     NewChat,
 }
 
@@ -134,10 +135,11 @@ pub enum Problem { Key, Limit, Model, Offline, Refused, Cut }
 
 #[derive(Debug, Default)]
 pub struct Chat {
-    pub open: bool,
     pub lines: Vec<Line>,
     pub answering: bool,
     pub include_page: bool,
+    /// The page was just copied for the assistant's website.
+    pub copied: bool,
 }
 
 pub struct State {
@@ -165,7 +167,7 @@ impl State {
             panes: self.workspace.panes.len(),
             ratio: self.workspace.ratio,
             sidebar_open: self.settings.sidebar_open,
-            assistant_open: self.chat.open,
+            assistant_open: self.settings.assistant_open,
         }
     }
 

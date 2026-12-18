@@ -1,7 +1,8 @@
 {
  "settings": {
   "language": "fr",
-  "theme": "dark"
+  "theme": "dark",
+  "assistantOpen": true
  },
  "workspace": {
   "accounts": [
@@ -48,8 +49,7 @@
    }
   ],
   "panes": [
-   "t1",
-   "t2"
+   "t1"
   ],
   "focused": 0,
   "ratio": 0.5

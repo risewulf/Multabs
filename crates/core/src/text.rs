@@ -101,8 +101,13 @@ texts! {
     assistant_empty: "Ask anything, or include the page to have it summarised or explained.", "Pose n’importe quelle question, ou joins la page pour la faire résumer ou expliquer.";
     assistant_setup: "Choose a model and, if needed, add your key in the settings.", "Choisis un modèle et, s’il le faut, ajoute ta clé dans les réglages.";
     assistant_source: "Assistant", "Assistant IA";
-    assistant_who: "Who answers", "Qui répond";
-    assistant_source_hint: "ChatGPT opens in the side panel and needs no key. Ollama runs on your computer, for free. The others use your own key.", "ChatGPT s’ouvre dans le panneau et ne demande pas de clé. Ollama tourne sur ton ordinateur, gratuitement. Les autres utilisent ta propre clé.";
+    assistant_account: "With your account", "Avec ton compte";
+    assistant_account_hint: "The real website opens in the side panel. You sign in once, and it stays signed in.", "Le vrai site s’ouvre dans le panneau. Tu te connectes une fois, et ça reste connecté.";
+    assistant_direct: "On your computer, or with a key", "Sur ton ordinateur, ou avec une clé";
+    assistant_direct_hint: "Ollama is free and runs on your computer. The others use a paid key from their website.", "Ollama est gratuit et tourne sur ton ordinateur. Les autres utilisent une clé payante de leur site.";
+    copy_page: "Copy the page", "Copier la page";
+    copy_page_hint: "Copies the text of the page in front, to paste in the conversation.", "Copie le texte de la page affichée, à coller dans la conversation.";
+    page_copied: "Copied, now paste it", "Copié, colle-le";
     api_key: "Key", "Clé";
     api_key_hint: "Kept in your system’s password store, never in a file.", "Gardée dans le coffre à mots de passe du système, jamais dans un fichier.";
     api_key_saved: "Saved. Type a new one to replace it.", "Enregistrée. Tape-en une autre pour la remplacer.";

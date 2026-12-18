@@ -19,6 +19,7 @@ tauri = { version = "2.13", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 anthropic = "0.1"
+arboard = { version = "3", default-features = false }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 ctrlc = { version = "3", features = ["termination"] }

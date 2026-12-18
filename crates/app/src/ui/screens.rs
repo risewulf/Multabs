@@ -257,7 +257,7 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
     let theme = |text, value| (text, Change::Theme(value), s.theme == value);
     let language = |text, value| (text, Change::Language(value), s.language == value);
     let engines = Engine::ALL.map(|e| (e.name(), Change::Engine(e), s.engine == e));
-    let providers = Provider::ALL.map(|p| (p.name(), Change::Provider(p), s.provider == p));
+    let providers = |list: [Provider; 4]| list.map(|p| (p.name(), Change::Provider(p), s.provider == p));
     let hours = ["15 min", "1 h", "4 h"];
     html! {
         div #settings .sheet.settings {
@@ -275,8 +275,9 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
             (row(t.engine, "", choice(t.engine, &engines)))
             (row(t.keep_history, "", switch(t.keep_history, s.keep_history, t.yes, t.no, Change::KeepHistory)))
             h2 { (t.assistant_source) }
-            (row(t.assistant_who, t.assistant_source_hint, choice(t.assistant_who, &providers)))
-            @if s.provider != Provider::Website {
+            (row(t.assistant_account, t.assistant_account_hint, choice(t.assistant_account, &providers(Provider::SITES))))
+            (row(t.assistant_direct, t.assistant_direct_hint, choice(t.assistant_direct, &providers(Provider::DIRECT))))
+            @if s.provider.site().is_none() {
                 form #key .key data-form=(json(&Command::SaveKey { fields: Default::default() })) {
                     @if s.provider.needs_key() {
                         label.field { span { (t.api_key) } input type="password" name="key" autocomplete="off" placeholder=(if state.key_saved { t.api_key_saved } else { "" });

@@ -123,7 +123,7 @@ fn http() -> reqwest::Client {
 /// The models the user can choose from, as the service lists them.
 pub async fn models(provider: Provider) -> Vec<String> {
     let key = vault::read(&key_name(provider)).unwrap_or_default();
-    if provider == Provider::Website || provider.needs_key() && key.is_empty() {
+    if provider.site().is_some() || provider.needs_key() && key.is_empty() {
         return Vec::new();
     }
     let request = match provider {

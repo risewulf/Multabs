@@ -262,6 +262,11 @@ input::placeholder { color: var(--soft); opacity: 1; }
 .assistant header { flex: none; height: 44px; padding: 0 8px 0 16px; display: flex; align-items: center; gap: 2px; }
 .assistant header h2 { flex: 1; }
 .assistant .tool:hover { background: var(--lifted); }
+.assistant header { padding-left: 8px; }
+.assistant header h2 { padding-left: 8px; }
+.who-answers { margin-right: auto; }
+.who-answers button { padding: 0 10px; }
+.copy-bar { margin-top: auto; height: 44px; display: flex; align-items: center; padding: 0 8px; }
 .messages { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 16px; display: flex; flex-direction: column; gap: 16px; font-size: 14px; line-height: 1.5; user-select: text; }
 .question { align-self: flex-end; max-width: 88%; padding: 9px 13px; border-radius: 14px 14px 4px; background: var(--lifted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .question small { display: block; margin-top: 3px; color: var(--soft); font-size: 12px; }

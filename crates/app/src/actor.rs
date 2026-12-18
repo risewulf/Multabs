@@ -32,6 +32,7 @@ pub enum Message {
     Title { tab: String, title: String },
     Loading { tab: String, loading: bool, url: String },
     OpenedBy { tab: String, url: String },
+    OpenInBrowser(String),
     Download { url: String, path: String },
     Downloaded { url: String, success: bool },
     Icon { account: String, icon: String },
@@ -39,6 +40,9 @@ pub enum Message {
     Menu(String),
     Answer { turn: u64, part: AnswerPart },
     PageText { turn: u64, text: String },
+    /// The page in front, for the clipboard.
+    PageCopy(String),
+    CopySeen,
     Models(Vec<String>),
     Resized,
     Redraw,
@@ -85,6 +89,7 @@ pub struct Actor {
     answering: Option<tauri::async_runtime::JoinHandle<()>>,
     /// A question waiting for the text of the page.
     asking: Option<(u64, String)>,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 fn now() -> u64 {
@@ -148,7 +153,7 @@ impl Actor {
         let sessions = Sessions::open(&folder);
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, sessions, tray, drawn: String::new(), badge: 0,
-            save_at: None, turn: 0, answering: None, asking: None,
+            save_at: None, turn: 0, answering: None, asking: None, clipboard: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
             actor.state.screen = Screen::Add { query: String::new(), category: None, picked: None };
@@ -218,6 +223,7 @@ impl Actor {
                     self.new_tab(&account, &url);
                 }
             }
+            Message::OpenInBrowser(url) => self.new_tab(BROWSER, &url),
             Message::Download { url, path } => {
                 self.state.library.start_download(url, path);
                 self.save_soon();
@@ -248,6 +254,17 @@ impl Actor {
                     self.ask(question, page);
                 }
             }
+            Message::PageCopy(text) => {
+                let page = self.state.workspace.focused_tab().map(|t| format!("{}\n{}\n\n{text}", address::bare_title(&t.title), t.url));
+                let copied = page.is_some_and(|page| self.clipboard().is_some_and(|c| c.set_text(page).is_ok()));
+                self.state.chat.copied = copied;
+                let outbox = self.outbox.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(4));
+                    let _ = outbox.send(Message::CopySeen);
+                });
+            }
+            Message::CopySeen => self.state.chat.copied = false,
             Message::Models(models) => self.models = models,
             Message::Resized => self.measure(),
             Message::Redraw => self.drawn.clear(),
@@ -413,7 +430,10 @@ impl Actor {
                 self.state.settings.sidebar_open = !self.state.settings.sidebar_open;
                 self.save_soon();
             }
-            Command::ToggleAssistant => self.state.chat.open = !self.state.chat.open,
+            Command::ToggleAssistant => {
+                self.state.settings.assistant_open = !self.state.settings.assistant_open;
+                self.save_soon();
+            }
             Command::ToggleQuiet => self.change(Change::DoNotDisturb(!self.state.settings.do_not_disturb)),
             Command::Set { change } => self.change(change),
             Command::SaveKey { fields } => {
@@ -432,20 +452,18 @@ impl Actor {
                     return;
                 }
                 self.turn += 1;
-                let front = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id));
-                match front.filter(|_| self.state.chat.include_page) {
-                    Some(view) => {
-                        let (outbox, turn) = (self.outbox.clone(), self.turn);
-                        self.state.chat.answering = true;
-                        self.asking = Some((turn, question));
-                        let script = format!("(document.body?.innerText ?? '').slice(0, {})", assistant::PAGE_LIMIT);
-                        let _ = view.eval_with_callback(script, move |json| {
-                            let text = serde_json::from_str::<String>(&json).unwrap_or_default();
-                            let _ = outbox.send(Message::PageText { turn, text });
-                        });
-                    }
-                    None => self.ask(question, None),
+                let (outbox, turn) = (self.outbox.clone(), self.turn);
+                let reading = self.state.chat.include_page && self.read_page(move |text| drop(outbox.send(Message::PageText { turn, text })));
+                if reading {
+                    self.state.chat.answering = true;
+                    self.asking = Some((turn, question));
+                } else {
+                    self.ask(question, None);
                 }
+            }
+            Command::CopyPage => {
+                let outbox = self.outbox.clone();
+                self.read_page(move |text| drop(outbox.send(Message::PageCopy(text))));
             }
             Command::IncludePage { on } => self.state.chat.include_page = on,
             Command::StopAnswer => self.stop_answer(),
@@ -742,6 +760,21 @@ impl Actor {
         let _ = self.window.show();
         let _ = self.window.unminimize();
         let _ = self.window.set_focus();
+    }
+
+    /// Reads the text of the page in front. Returns false when there is none.
+    fn read_page(&self, then: impl Fn(String) + Send + 'static) -> bool {
+        let Some(view) = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id)) else { return false };
+        let script = format!("(document.body?.innerText ?? '').slice(0, {})", assistant::PAGE_LIMIT);
+        view.eval_with_callback(script, move |json| then(serde_json::from_str(&json).unwrap_or_default())).is_ok()
+    }
+
+    /// Kept open: on Linux the text is gone as soon as the clipboard is closed.
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
     }
 
     fn run_in(&self, tab: &str, script: &str) {
