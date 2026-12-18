@@ -3,6 +3,13 @@ import './page.css'
 
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches
 
+// On Windows there is one installer, so the buttons fetch it directly. Elsewhere the release page offers the choice.
+if (/Windows NT/.test(navigator.userAgent)) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-download]')) {
+    link.href = 'https://github.com/risewulf/Multabs/releases/latest/download/Multabs-windows-x64.exe'
+  }
+}
+
 // Showcase: choosing a tab crossfades its picture. It also turns by itself until someone chooses.
 const tabs = [...document.querySelectorAll<HTMLButtonElement>('.plate-tabs button')]
 const plates = [...document.querySelectorAll('.plate-view figure')]
