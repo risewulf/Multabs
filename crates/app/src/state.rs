@@ -20,6 +20,8 @@ pub enum Screen {
     Add { query: String, category: Option<Category>, picked: Option<Picked> },
     Edit(String),
     Remove(String),
+    /// A group being made or changed. The accounts are in the order of their panes.
+    Group { id: Option<String>, picked: Vec<String> },
     Library(Shelf),
     Alerts,
     Settings,
@@ -57,6 +59,12 @@ pub enum Command {
     SaveAccount { account: Option<String>, picked: Option<Picked>, #[serde(default)] fields: Fields },
     RemoveAccount { account: String },
 
+    OpenGroup { group: String },
+    GroupMenu { group: String },
+    NewGroup,
+    PickForGroup { account: String },
+    SaveGroup { #[serde(default)] fields: Fields },
+
     OpenTab { tab: String },
     CloseTab { tab: String },
     MoveTab { tab: String, index: usize },
@@ -67,6 +75,10 @@ pub enum Command {
     Forward { tab: String },
     Reload { tab: String },
     Favourite { tab: String },
+    /// Into the mini window, or back from it.
+    Mini { tab: String },
+    /// Ads on or off for the site of a tab.
+    Shield { tab: String },
 
     FocusPane { pane: usize },
     Panes { count: usize },
@@ -83,6 +95,8 @@ pub enum Command {
     ToggleAssistant,
     ToggleQuiet,
     Set { change: Change },
+    SaveBackup,
+    OpenBackup,
     SaveKey { #[serde(default)] fields: Fields },
 
     Ask { #[serde(default)] fields: Fields },
@@ -112,6 +126,7 @@ pub enum Change {
     Background(bool),
     KeepHistory(bool),
     DoNotDisturb(bool),
+    BlockAds(bool),
     Autostart(bool),
     Provider(Provider),
 }
@@ -153,6 +168,10 @@ pub struct State {
     pub texts: &'static Texts,
     pub width: f64,
     pub height: f64,
+    /// The tab shown in the mini window.
+    pub mini: Option<String>,
+    /// What the last backup or restore did.
+    pub notice: Option<String>,
     /// The tab whose video fills the screen.
     pub fullscreen: Option<String>,
     pub autostart: bool,

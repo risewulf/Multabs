@@ -15,6 +15,9 @@ const LINES: &[(&str, &str)] = &[
     ("bell-off", "M5 3.600a3.7 3.7 0 0 1 6.7 2.100c0 1.3.2 2.3.5 3M10.5 10.500H2.800s1.5-1.3 1.5-4.800M6.7 13a1.5 1.5 0 0 0 2.6 0M2.5 2.500l11 11"),
     ("star", "m8 2.2 1.8 3.6 4 .6-2.9 2.8.7 4L8 11.300l-3.6 1.9.7-4L2.2 6.400l4-.6Z"),
     ("books", "M3 2.800h2.500v10.400H3ZM5.5 2.800H8v10.400H5.500ZM9.6 3.600l2.3-.7 2 9.8-2.3.6Z"),
+    ("mini", "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8.5 8.5h3v2.200h-3Z"),
+    ("shield", "M8 2 3.2 3.800v3.700c0 3 2 5.2 4.8 6.5 2.8-1.3 4.8-3.5 4.8-6.500V3.800ZM6 8l1.5 1.500L10.2 6.5"),
+    ("shield-off", "M8 2 3.2 3.800v3.700c0 3 2 5.2 4.8 6.5 2.8-1.3 4.8-3.5 4.8-6.500V3.800ZM2.5 13.500l11-11"),
     ("more", "M3.5 8h0M8 8h0M12.5 8h0"),
     ("muted", "M2.5 6v4H5l3.5 3V3L5 6H2.500Zm8.5.5 3 3m0-3-3 3"),
     ("send", "M8 13V3M3.5 7.5 8 3l4.5 4.5"),
@@ -65,6 +68,19 @@ pub fn site_icon(site: Option<&str>, name: &str, picture: Option<&str>, size: u3
                 svg viewBox="0 0 24 24" width=(inner) height=(inner) fill="currentColor" aria-hidden="true" { path d=(path) {} }
             } @else {
                 (name.chars().next().unwrap_or('?').to_uppercase())
+            }
+        }
+    }
+}
+
+/// The accounts of a group in one tile, placed as they will open.
+pub fn group_icon(accounts: &[&Account], size: u32) -> Markup {
+    let inner = size * 42 / 100;
+    html! {
+        span.group-icon style={ "width:" (size) "px;height:" (size) "px;border-radius:" (f64::from(size) * 0.27) "px" } {
+            @for account in accounts.iter().take(4) {
+                @if account.is_browser() { span.site-icon style={ "width:" (inner) "px;height:" (inner) "px;border-radius:4px" } { (icon("globe")) } }
+                @else { (site_icon(account.site_id.as_deref(), &multabs_core::address::host(&account.url), account.icon.as_deref(), inner)) }
             }
         }
     }

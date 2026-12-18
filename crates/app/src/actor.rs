@@ -1,14 +1,14 @@
 //! Owns the state. Everything that happens arrives here as a message, one at a time, so nothing can race.
 
 use crate::{
-    Outbox, assistant::{self, Part, Question}, desktop, sessions::Sessions,
+    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, sessions::Sessions,
     state::{Change, Chat, Command, Fields, Line, Page, Picked, Problem, Screen, Shelf, State, WindowAction},
     store::{self, Bounds, Saved}, ui, vault, views::Views,
 };
 use base64::Engine as _;
 use multabs_core::{
-    address, alerts::{Alerts, Request}, catalog, library::Page as Visit, settings::Theme, text::Texts,
-    workspace::{Account, BROWSER, Tab},
+    address, alerts::{Alerts, Request}, backup::Backup, catalog, library::Page as Visit, settings::Theme, text::{Texts, fill},
+    workspace::{Account, BROWSER, GROUP_LIMIT, Group, Tab},
 };
 use serde::Deserialize;
 use std::{path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
@@ -17,6 +17,7 @@ use tauri::{
     tray::TrayIcon, webview::WebviewBuilder, window::WindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 const SMALLEST: (f64, f64) = (820.0, 520.0);
@@ -44,6 +45,9 @@ pub enum Message {
     PageCopy(String),
     CopySeen,
     Models(Vec<String>),
+    MiniClosed,
+    BackupTo(PathBuf),
+    BackupFrom(PathBuf),
     Resized,
     Redraw,
     Raise,
@@ -80,6 +84,7 @@ pub struct Actor {
     state: State,
     models: Vec<String>,
     views: Views,
+    blocker: Blocker,
     sessions: Sessions,
     tray: Option<TrayIcon>,
     drawn: String,
@@ -144,15 +149,20 @@ impl Actor {
             texts,
             width: bounds.width,
             height: bounds.height,
+            mini: None,
+            notice: None,
             fullscreen: None,
             autostart: app.autolaunch().is_enabled().unwrap_or(false),
             key_saved,
         };
         let tray = desktop::tray(&app, outbox.clone(), &state).ok();
-        let views = Views::new(app.clone(), window.clone(), outbox.clone());
+        let blocker = Blocker::default();
+        blocker.configure(&state.settings);
+        blocker.start(&folder);
+        let views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone());
         let sessions = Sessions::open(&folder);
         let mut actor = Self {
-            app, window, interface, outbox, folder, state, models: Vec::new(), views, sessions, tray, drawn: String::new(), badge: 0,
+            app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
             save_at: None, turn: 0, answering: None, asking: None, clipboard: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
@@ -214,7 +224,9 @@ impl Actor {
                 if let Some(status) = self.state.status.get_mut(&tab) {
                     status.loading = loading;
                 }
-                if !loading {
+                if loading {
+                    self.views.hide_ads(&tab, &url);
+                } else {
                     self.arrived(&tab, &url);
                 }
             }
@@ -266,6 +278,19 @@ impl Actor {
             }
             Message::CopySeen => self.state.chat.copied = false,
             Message::Models(models) => self.models = models,
+            Message::MiniClosed => self.state.mini = None,
+            Message::BackupTo(path) => {
+                let backup = Backup::of(&self.state.workspace, &self.state.library, &self.state.settings);
+                let saved = std::fs::write(path, backup.to_text()).is_ok();
+                self.state.notice = Some(if saved { self.state.texts.backup_saved } else { self.state.texts.backup_failed }.to_owned());
+            }
+            Message::BackupFrom(path) => {
+                let read = std::fs::read_to_string(path).ok().and_then(|text| Backup::read(&text));
+                let added = read.map(|b| b.restore(&mut self.state.workspace, &mut self.state.library, &mut self.state.settings));
+                self.apply();
+                let t = self.state.texts;
+                self.state.notice = Some(added.map_or_else(|| t.backup_failed.to_owned(), |n| fill(t.backup_restored, "n", n)));
+            }
             Message::Resized => self.measure(),
             Message::Redraw => self.drawn.clear(),
             Message::Raise => self.raise(),
@@ -334,6 +359,41 @@ impl Actor {
                 }
             }
 
+            Command::OpenGroup { group } => {
+                self.state.workspace.open_group(&group, || Uuid::new_v4().simple().to_string());
+                self.show(Screen::Panes);
+            }
+            Command::GroupMenu { group } => drop(desktop::group_menu(&self.app, &self.window, &self.state, &group)),
+            Command::NewGroup => {
+                // What is on screen now is the likeliest group.
+                let ws = &self.state.workspace;
+                let mut picked: Vec<String> = Vec::new();
+                for tab in ws.panes.iter().flatten().filter_map(|id| ws.tab(id)) {
+                    if ws.panes.len() > 1 && !picked.contains(&tab.account_id) {
+                        picked.push(tab.account_id.clone());
+                    }
+                }
+                self.show(Screen::Group { id: None, picked });
+            }
+            Command::PickForGroup { account } => {
+                if let Screen::Group { picked, .. } = &mut self.state.screen {
+                    match picked.iter().position(|id| *id == account) {
+                        Some(at) => drop(picked.remove(at)),
+                        None if picked.len() < GROUP_LIMIT => picked.push(account),
+                        None => {}
+                    }
+                }
+            }
+            Command::SaveGroup { fields } => {
+                let Screen::Group { id, picked } = self.state.screen.clone() else { return };
+                let name: String = field(&fields, "name").chars().take(40).collect();
+                if !picked.is_empty() && !name.is_empty() {
+                    let id = id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+                    self.state.workspace.save_group(Group { id, name, accounts: picked });
+                    self.show(Screen::Panes);
+                }
+            }
+
             Command::OpenTab { tab } => self.open_tab(&tab),
             Command::CloseTab { tab } => {
                 self.state.workspace.close(&tab);
@@ -373,6 +433,21 @@ impl Actor {
                     self.state.library.toggle_favourite(page);
                     self.save_soon();
                 }
+            }
+            Command::Mini { tab } => {
+                let there = self.state.mini.as_ref() == Some(&tab);
+                self.state.mini = (!there).then_some(tab);
+            }
+            Command::Shield { tab } => {
+                let Some(host) = self.state.workspace.tab(&tab).map(|t| address::host(&t.url)) else { return };
+                let allowed = &mut self.state.settings.ads_allowed;
+                match allowed.iter().position(|h| *h == host) {
+                    Some(at) => drop(allowed.remove(at)),
+                    None => allowed.push(host),
+                }
+                self.blocker.configure(&self.state.settings);
+                self.save_soon();
+                self.obey(Command::Reload { tab });
             }
 
             Command::FocusPane { pane } => {
@@ -436,6 +511,22 @@ impl Actor {
             }
             Command::ToggleQuiet => self.change(Change::DoNotDisturb(!self.state.settings.do_not_disturb)),
             Command::Set { change } => self.change(change),
+            Command::SaveBackup => {
+                let outbox = self.outbox.clone();
+                self.app.dialog().file().set_parent(&self.window).set_file_name("multabs-backup.json").add_filter("Multabs", &["json"]).save_file(move |path| {
+                    if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                        let _ = outbox.send(Message::BackupTo(path));
+                    }
+                });
+            }
+            Command::OpenBackup => {
+                let outbox = self.outbox.clone();
+                self.app.dialog().file().set_parent(&self.window).add_filter("Multabs", &["json"]).pick_file(move |path| {
+                    if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                        let _ = outbox.send(Message::BackupFrom(path));
+                    }
+                });
+            }
             Command::SaveKey { fields } => {
                 self.state.settings.model = field(&fields, "model").to_owned();
                 let key = field(&fields, "key");
@@ -509,7 +600,7 @@ impl Actor {
                 }
             }
             SiteMessage::Fullscreen { on } => {
-                if on == self.state.fullscreen.is_some() || on && self.state.workspace.pane_of(tab).is_none() {
+                if self.state.mini.as_deref() == Some(tab) || on == self.state.fullscreen.is_some() || on && self.state.workspace.pane_of(tab).is_none() {
                     return;
                 }
                 self.state.fullscreen = on.then(|| tab.to_owned());
@@ -546,6 +637,11 @@ impl Actor {
             "newTab" => self.new_tab(BROWSER, ""),
             "goTo" => self.show(Screen::GoTo(String::new())),
             "settings" => self.show(Screen::Settings),
+            "mini" => {
+                if let Some(tab) = from.map(str::to_owned).or(focused) {
+                    self.obey(Command::Mini { tab });
+                }
+            }
             "assistant" => self.obey(Command::ToggleAssistant),
             "toggleNames" => self.obey(Command::ToggleNames),
             "closeTab" if self.state.screen != Screen::Panes => self.show(Screen::Panes),
@@ -590,6 +686,17 @@ impl Actor {
             "edit" => self.show(Screen::Edit(account)),
             "remove" => self.show(Screen::Remove(account)),
             "close" => self.obey(Command::CloseTab { tab }),
+            "mini" => self.obey(Command::Mini { tab }),
+            "edit-group" => {
+                if let Some(group) = self.state.workspace.groups.iter().find(|g| g.id == account) {
+                    let picked = group.accounts.clone();
+                    self.show(Screen::Group { id: Some(account), picked });
+                }
+            }
+            "remove-group" => {
+                self.state.workspace.groups.retain(|g| g.id != account);
+                self.save_soon();
+            }
             "mute" | "quiet" => {
                 if let Some(account) = self.state.workspace.account_mut(&account) {
                     let switch = if action == "mute" { &mut account.muted } else { &mut account.quiet };
@@ -606,11 +713,9 @@ impl Actor {
         match change {
             Change::Theme(value) => {
                 settings.theme = value;
-                let _ = self.window.set_theme(theme(value));
             }
             Change::Language(value) => {
                 settings.language = value;
-                self.state.texts = Texts::pick(value, &sys_locale::get_locale().unwrap_or_default());
             }
             Change::Engine(value) => settings.engine = value,
             Change::Sleep(value) => settings.sleep_after = value,
@@ -622,6 +727,7 @@ impl Actor {
                 }
             }
             Change::DoNotDisturb(value) => settings.do_not_disturb = value,
+            Change::BlockAds(value) => settings.block_ads = value,
             Change::Autostart(value) => {
                 let launch = self.app.autolaunch();
                 let _ = if value { launch.enable() } else { launch.disable() };
@@ -631,10 +737,19 @@ impl Actor {
                 settings.provider = value;
                 settings.model.clear();
                 self.stop_answer();
-                self.state.key_saved = value.needs_key() && vault::read(&assistant::key_name(value)).is_some();
                 self.list_models();
             }
         }
+        self.apply();
+    }
+
+    /// Makes everything follow the settings.
+    fn apply(&mut self) {
+        let settings = &self.state.settings;
+        let _ = self.window.set_theme(theme(settings.theme));
+        self.state.texts = Texts::pick(settings.language, &sys_locale::get_locale().unwrap_or_default());
+        self.state.key_saved = settings.provider.needs_key() && vault::read(&assistant::key_name(settings.provider)).is_some();
+        self.blocker.configure(settings);
         if let (Some(tray), Ok(menu)) = (&self.tray, desktop::tray_menu(&self.app, &self.state)) {
             let _ = tray.set_menu(Some(menu));
         }
@@ -744,8 +859,9 @@ impl Actor {
         if self.state.screen == Screen::Alerts && screen != Screen::Alerts {
             self.state.alerts.read_all();
         }
-        let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_))
+        let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_) | Screen::Group { .. })
             || screen == Screen::Panes && self.state.workspace.focused_tab().is_some_and(|t| t.url.is_empty());
+        self.state.notice = None;
         if screen == Screen::Settings {
             self.list_models();
         }

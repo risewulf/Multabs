@@ -7,6 +7,13 @@
  "workspace": {
   "accounts": [
    {
+    "id": "browser",
+    "siteId": null,
+    "url": "",
+    "name": "Navigateur",
+    "color": "#8E99A8"
+   },
+   {
     "id": "11111111-1111-4111-8111-111111111111",
     "siteId": "discord",
     "url": "https://discord.com/login",
@@ -30,6 +37,12 @@
   ],
   "tabs": [
    {
+    "id": "t0",
+    "accountId": "browser",
+    "url": "https://media.w3.org/2010/05/sintel/trailer.mp4",
+    "title": "Sintel"
+   },
+   {
     "id": "t1",
     "accountId": "11111111-1111-4111-8111-111111111111",
     "url": "https://discord.com/login",
@@ -49,9 +62,19 @@
    }
   ],
   "panes": [
-   "t1"
+   "t0"
   ],
   "focused": 0,
-  "ratio": 0.5
+  "ratio": 0.5,
+  "groups": [
+   {
+    "id": "g1",
+    "name": "Soirée gaming",
+    "accounts": [
+     "22222222-2222-4222-8222-222222222222",
+     "browser"
+    ]
+   }
+  ]
  }
 }

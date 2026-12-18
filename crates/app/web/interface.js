@@ -6,10 +6,13 @@ const parse = (element, name) => JSON.parse(element.dataset[name])
 
 /** Turns the current page into the new one, keeping the elements that did not change, focus included. */
 function morph(from, to) {
+  const was = from.getAttribute('value')
   for (const { name } of [...from.attributes]) if (!to.hasAttribute(name)) from.removeAttribute(name)
   for (const { name, value } of to.attributes) if (from.getAttribute(name) !== value) from.setAttribute(name, value)
   if (from.matches('input:not([type=radio]), textarea')) {
-    if (from !== document.activeElement && from.value !== to.getAttribute('value')) from.value = to.getAttribute('value') ?? ''
+    // What the user typed stays, unless the value itself has a new one.
+    const now = to.getAttribute('value')
+    if (from !== document.activeElement && was !== now) from.value = now ?? ''
     return
   }
   const old = new Map([...from.children].filter((c) => c.id).map((c) => [c.id, c]))

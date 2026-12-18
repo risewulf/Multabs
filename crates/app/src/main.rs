@@ -12,8 +12,11 @@ macro_rules! note {
 
 mod actor;
 mod assistant;
+mod blocker;
 mod desktop;
 mod platform;
+#[cfg(windows)]
+mod refuse;
 mod sessions;
 mod state;
 mod store;
@@ -58,6 +61,7 @@ fn main() {
     }
 
     builder
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(outbox.clone())
         .invoke_handler(tauri::generate_handler![command, site_message])
@@ -65,10 +69,16 @@ fn main() {
             let _ = menu.send(Message::Menu(event.id().0.clone()));
         })
         .on_window_event(move |target, event| {
-            if target.label() != "main" {
+            let mini = target.label() == "mini";
+            if target.label() != "main" && !mini {
                 return;
             }
             let message = match event {
+                // Closing the mini window brings its page back, it does not close the page.
+                WindowEvent::CloseRequested { api, .. } if mini => {
+                    api.prevent_close();
+                    Message::MiniClosed
+                }
                 // The sessions are written before the window goes: see Actor::leave.
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();

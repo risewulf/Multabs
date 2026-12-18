@@ -6,13 +6,13 @@ mod panel;
 mod screens;
 
 use crate::state::{Command, Page, Picked, Screen, State, WindowAction};
-use icons::{account_icon, icon};
+use icons::{account_icon, group_icon, icon};
 use maud::{Markup, PreEscaped, html};
 use multabs_core::{
     address, catalog,
     geometry::{GAP, PANE_BAR, Rect, SIDEBAR_CLOSED, SIDEBAR_OPEN, TITLEBAR},
     text::fill,
-    workspace::{Account, BROWSER, Tab},
+    workspace::{Account, BROWSER, Group, Tab},
 };
 use serde::Serialize;
 use std::path::Path;
@@ -71,6 +71,7 @@ pub fn page(state: &State, models: &[String]) -> String {
                     Screen::Panes => (panes(state)),
                     Screen::Add { query, category, picked } => (screens::add(state, query, *category, picked.as_ref())),
                     Screen::Edit(id) => (screens::edit(state, id)),
+                    Screen::Group { id, picked } => (screens::group(state, id.as_deref(), picked)),
                     Screen::Remove(id) => (screens::remove(state, id)),
                     Screen::Library(shelf) => (screens::library(state, *shelf)),
                     Screen::Alerts => (screens::alerts(state)),
@@ -159,7 +160,8 @@ fn sidebar(state: &State) -> Markup {
     html! {
         nav #sidebar .sidebar .open[open] aria-label=(t.accounts) {
             div #accounts .account-list {
-                @for (site, accounts) in &groups {
+                @for (index, (site, accounts)) in groups.iter().enumerate() {
+                    @if index == 1 { (group_list(state)) }
                     div.group {
                         @if open && !site.is_empty() { h2 { (site) } }
                         @for account in accounts {
@@ -190,6 +192,30 @@ fn sidebar(state: &State) -> Markup {
     }
 }
 
+/// Nothing to group with a single account, so it only shows from two.
+fn group_list(state: &State) -> Markup {
+    let (t, ws, open) = (state.texts, &state.workspace, state.settings.sidebar_open);
+    if ws.groups.is_empty() && ws.accounts.len() < 3 {
+        return html! {};
+    }
+    html! {
+        div #groups .group {
+            @if open { div.group-head { h2 { (t.groups) } (tool("plus", t.new_group, &Command::NewGroup)) } }
+            @for group in &ws.groups {
+                button id={ "group-" (group.id) } .account title=[(!open).then_some(&group.name)] aria-label=(group.name)
+                    data-do=(json(&Command::OpenGroup { group: group.id.clone() })) data-menu=(json(&Command::GroupMenu { group: group.id.clone() })) {
+                    (group_icon(&members(state, group), if open { 26 } else { 34 }))
+                    @if open { span.account-name { (group.name) } }
+                }
+            }
+        }
+    }
+}
+
+fn members<'a>(state: &'a State, group: &Group) -> Vec<&'a Account> {
+    group.accounts.iter().filter_map(|id| state.workspace.account(id)).collect()
+}
+
 fn panes(state: &State) -> Markup {
     let ws = &state.workspace;
     let rects = state.layout().panes();
@@ -206,6 +232,10 @@ fn panes(state: &State) -> Markup {
                 div.pane-view style=(place(rect.below(PANE_BAR))) {
                     @match tab {
                         None => (choose(state, index)),
+                        Some(tab) if state.mini.as_ref() == Some(&tab.id) => div.pane-empty {
+                            p { (state.texts.in_mini) }
+                            button.button data-do=(json(&Command::Mini { tab: tab.id.clone() })) { (state.texts.mini_back) }
+                        },
                         Some(tab) if tab.url.is_empty() => (screens::start(state, tab, index == ws.focused)),
                         Some(_) => {}
                     }
@@ -242,6 +272,11 @@ fn pane_bar(state: &State, tab: &Tab, account: &Account) -> Markup {
         }
         div.pane-nav.end {
             @if !tab.url.is_empty() {
+                @if crate::blocker::AVAILABLE && state.settings.block_ads {
+                    @let allowed = state.settings.ads_allowed.contains(&address::host(&tab.url));
+                    (tool(if allowed { "shield-off" } else { "shield" }, if allowed { t.ads_allowed } else { t.ads_blocked }, &Command::Shield { tab: id() }))
+                }
+                (tool("mini", if state.mini.as_ref() == Some(&tab.id) { t.mini_back } else { t.mini }, &Command::Mini { tab: id() }))
                 @let label = if starred { t.remove_favourite } else { t.add_favourite };
                 button.tool .starred[starred] title=(label) aria-label=(label) aria-pressed=(starred) data-do=(json(&Command::Favourite { tab: id() })) { (icon("star")) }
             }
@@ -287,6 +322,9 @@ pub fn results(state: &State, query: &str) -> Vec<Found> {
     if address::normalize(query).is_some() {
         found.push(web(state, query, fill(t.open_address, "q", query.trim())));
     }
+    found.extend(ws.groups.iter().filter(|g| catalog::rank(query, &g.name, "").is_some()).map(|group| Found {
+        command: Command::OpenGroup { group: group.id.clone() }, icon: group_icon(&members(state, group), 26), title: group.name.clone(), detail: t.groups.to_owned(),
+    }));
     let mut accounts: Vec<_> = ws.accounts.iter().filter_map(|a| catalog::rank(query, &a.name, &a.url).map(|r| (r, a)).or_else(|| {
         catalog::rank(query, &state.site_name(a), &a.url).map(|r| (r, a))
     })).collect();

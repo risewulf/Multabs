@@ -13,6 +13,10 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 - **Any website.** A catalogue of 106 sites, plus any address you type.
 - **As many accounts as you like.** Cookies, storage and cache are separate for each one, and survive a restart.
 - **Up to four panes.** See several accounts at the same time, with Mac-style tabs you can reorder.
+- **Groups.** One click opens several accounts side by side, in the order you chose.
+- **A mini window.** Send a video to a small window that stays on top, without stopping it.
+- **Fewer ads.** Blocks ads and trackers with EasyList and Liste FR, with a switch for each site. On Windows for now.
+- **A backup file** with your accounts, groups, favourites and settings, to find them on another computer. Never your sign-ins.
 - **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, or all of them with *Do not disturb*.
 - **A browser.** Search, favourites, history and downloads, with the search engine you prefer.
 - **An assistant.** Claude, ChatGPT, Gemini or Le Chat in a side panel, signed in with your own account. Or a model running on your computer with Ollama, or your own key.
@@ -42,6 +46,7 @@ On macOS, use Cmd instead of Ctrl, except to switch tabs with Ctrl+Tab.
 | Ctrl+Alt+1 to Ctrl+Alt+4 | Number of panes |
 | Ctrl+Alt+S | Show or hide names in the sidebar |
 | Ctrl+Alt+A | Open or close the assistant |
+| Ctrl+Alt+M | Send the page to the mini window, or bring it back |
 
 ## Develop
 
@@ -56,6 +61,7 @@ cargo run
 | `cargo test` | Runs the unit tests |
 | `npx @tauri-apps/cli build` | Builds the installer, from `crates/app` |
 | `node tests/restart.mjs <app>` | Checks that a built app keeps people signed in |
+| `node tests/blocker.mjs <app>` | Checks that a built app blocks ads, on Windows |
 
 | Folder | What is in it |
 | --- | --- |

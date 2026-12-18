@@ -74,6 +74,8 @@ jobs:
         run: |
           Start-Process files/Multabs-windows-x64.exe -ArgumentList '/S' -Wait
           node tests/restart.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
+          if ($LASTEXITCODE) { exit 1 }
+          node tests/blocker.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./files/Multabs-linux-amd64.deb
@@ -89,13 +91,18 @@ jobs:
           Start-Sleep 25
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
-          [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
-          $image.Save("$pwd/windows.png")
+          New-Item -ItemType Directory pictures | Out-Null
+          # First the app as it opens, then with its page in the mini window.
+          foreach ($name in 'app', 'mini') {
+            if ($name -eq 'mini') { [Windows.Forms.SendKeys]::SendWait('^%m'); Start-Sleep 5 }
+            $image = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+            [Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+            $image.Save("$pwd/pictures/$name.png")
+          }
           Stop-Process $app
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
-        with: { name: picture, path: windows.png }
+        with: { name: picture, path: pictures }
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: files, if-no-files-found: error }

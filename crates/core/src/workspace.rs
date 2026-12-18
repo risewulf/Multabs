@@ -44,11 +44,24 @@ pub struct Tab {
     pub title: String,
 }
 
+/// Accounts that open together, side by side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    /// From one to four accounts, in the order of their panes.
+    pub accounts: Vec<String>,
+}
+
+pub const GROUP_LIMIT: usize = 4;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub accounts: Vec<Account>,
     pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
     /// One entry per pane on screen: the tab it shows, or nothing.
     pub panes: Vec<Option<String>>,
     pub focused: usize,
@@ -58,7 +71,7 @@ pub struct Workspace {
 
 impl Default for Workspace {
     fn default() -> Self {
-        Self { accounts: Vec::new(), tabs: Vec::new(), panes: vec![None], focused: 0, ratio: 0.5 }
+        Self { accounts: Vec::new(), tabs: Vec::new(), groups: Vec::new(), panes: vec![None], focused: 0, ratio: 0.5 }
     }
 }
 
@@ -164,6 +177,49 @@ impl Workspace {
             self.close(&tab);
         }
         self.accounts.retain(|a| a.id != account);
+        self.prune_groups();
+    }
+
+    fn prune_groups(&mut self) {
+        let known: HashSet<&str> = self.accounts.iter().map(|a| a.id.as_str()).collect();
+        for group in &mut self.groups {
+            let mut seen = HashSet::new();
+            group.accounts.retain(|id| known.contains(id.as_str()) && seen.insert(id.clone()));
+            group.accounts.truncate(GROUP_LIMIT);
+        }
+        self.groups.retain(|g| !g.accounts.is_empty() && !g.name.is_empty());
+    }
+
+    /// Saves a group, new or not. Accounts that do not exist are left out.
+    pub fn save_group(&mut self, group: Group) {
+        match self.groups.iter_mut().find(|g| g.id == group.id) {
+            Some(known) => *known = group,
+            None => self.groups.push(group),
+        }
+        self.prune_groups();
+    }
+
+    /// Shows the accounts of a group side by side, each in a tab it already has or in a new one.
+    pub fn open_group(&mut self, group: &str, mut new_id: impl FnMut() -> String) {
+        let Some(group) = self.groups.iter().find(|g| g.id == group).cloned() else { return };
+        let panes: Vec<Option<String>> = group
+            .accounts
+            .iter()
+            .filter_map(|id| {
+                let account = self.account(id)?;
+                let mine = || self.tabs.iter().filter(|t| t.account_id == *id);
+                if let Some(tab) = mine().find(|t| self.pane_of(&t.id).is_some()).or_else(|| mine().next()) {
+                    return Some(Some(tab.id.clone()));
+                }
+                let tab = Tab { id: new_id(), account_id: id.clone(), url: account.url.clone(), title: String::new() };
+                let id = tab.id.clone();
+                self.tabs.push(tab);
+                Some(Some(id))
+            })
+            .collect();
+        if !panes.is_empty() {
+            (self.panes, self.focused) = (panes, 0);
+        }
     }
 
     /// Makes sure the browser account exists, first in the list.
@@ -197,6 +253,7 @@ impl Workspace {
             self.focused = 0;
         }
         self.ratio = clamp_ratio(self.ratio);
+        self.prune_groups();
         self
     }
 }
@@ -215,6 +272,7 @@ mod tests {
         Workspace {
             accounts: vec![account("a"), account("b")],
             tabs: tabs.chars().map(|c| tab(&c.to_string(), "a")).collect(),
+            groups: Vec::new(),
             panes: panes.iter().map(|p| (!p.is_empty()).then(|| (*p).to_owned())).collect(),
             focused,
             ratio: 0.5,
@@ -291,6 +349,34 @@ mod tests {
         ws.tabs[1].account_id = "b".into();
         ws.remove_account("a");
         assert_eq!((order(&ws).as_str(), panes(&ws), ws.accounts.len()), ("2", vec!["", "2"], 1));
+    }
+
+    fn group(id: &str, accounts: &[&str]) -> Group {
+        Group { id: id.into(), name: "Gaming".into(), accounts: accounts.iter().map(|a| (*a).to_owned()).collect() }
+    }
+
+    #[test]
+    fn a_group_opens_side_by_side_with_the_tabs_it_has() {
+        let mut ws = make("12", &["2"], 0);
+        ws.save_group(group("g", &["b", "a", "gone", "a"]));
+        assert_eq!(ws.groups[0].accounts, ["b", "a"]);
+        ws.open_group("g", || "new".into());
+        assert_eq!((panes(&ws), order(&ws).as_str(), ws.focused), (vec!["new", "2"], "12new", 0));
+        ws.open_group("g", || unreachable!("every account has a tab now"));
+        assert_eq!(panes(&ws), ["new", "2"]);
+        ws.open_group("missing", || unreachable!());
+        assert_eq!(panes(&ws), ["new", "2"]);
+    }
+
+    #[test]
+    fn groups_follow_their_accounts() {
+        let mut ws = make("1", &["1"], 0);
+        ws.save_group(group("g", &["a", "b"]));
+        ws.save_group(group("h", &["a"]));
+        ws.save_group(Group { name: "Work".into(), ..group("g", &["b", "a"]) });
+        assert_eq!((ws.groups.len(), ws.groups[0].name.as_str()), (2, "Work"));
+        ws.remove_account("a");
+        assert_eq!(ws.groups.iter().map(|g| (g.id.as_str(), g.accounts.len())).collect::<Vec<_>>(), [("g", 1)]);
     }
 
     #[test]

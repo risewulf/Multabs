@@ -4,7 +4,7 @@ use super::{Found, account_icon, default_name, file_name, icon, icons::{logo, si
 use crate::state::{Change, Command, Page, Picked, Shelf, State};
 use maud::{Markup, html};
 use multabs_core::{
-    address::{self, Engine}, catalog::{self, Category, Site}, library, settings::{Language, Provider, Theme}, text::fill, workspace::{Account, Tab},
+    address::{self, Engine}, catalog::{self, Category, Site}, library, settings::{Language, Provider, Theme}, text::fill, workspace::{Account, GROUP_LIMIT, Tab},
 };
 
 fn show(screen: Page) -> String {
@@ -98,6 +98,38 @@ fn account_form(state: &State, account: Option<&Account>, picked: &Picked) -> Ma
                 div.actions {
                     button.button type="button" data-do=(cancel) { (t.cancel) }
                     button.button.primary { (if account.is_some() { t.save } else { t.add_and_sign_in }) }
+                }
+            }
+        }
+    }
+}
+
+/// Chooses the accounts of a group. The number on each one is its pane.
+pub fn group(state: &State, id: Option<&str>, picked: &[String]) -> Markup {
+    let (t, ws) = (state.texts, &state.workspace);
+    let name = id.and_then(|id| ws.groups.iter().find(|g| g.id == id)).map_or("", |g| &g.name);
+    let full = picked.len() >= GROUP_LIMIT;
+    html! {
+        div #group .sheet {
+            form.account-form data-form=(json(&Command::SaveGroup { fields: Default::default() })) {
+                h1 { (if id.is_some() { t.edit_group } else { t.new_group }) }
+                p { (t.group_hint) }
+                label.field { span { (t.group_name) }
+                    input name="name" maxlength="40" required value=(name) placeholder=(t.group_name_hint) data-autofocus autocomplete="off"; }
+                div.picks {
+                    @for account in &ws.accounts {
+                        @let place = picked.iter().position(|p| *p == account.id);
+                        button.line type="button" aria-pressed=(place.is_some()) disabled[full && place.is_none()]
+                            data-do=(json(&Command::PickForGroup { account: account.id.clone() })) {
+                            (account_icon(account, 26)) b { (account.name) }
+                            @if !account.is_browser() { small { (state.site_name(account)) } }
+                            span.place { @if let Some(place) = place { (place + 1) } }
+                        }
+                    }
+                }
+                div.actions {
+                    button.button type="button" data-do=(show(Page::Panes)) { (t.cancel) }
+                    button.button.primary disabled[picked.is_empty()] { (t.save) }
                 }
             }
         }
@@ -274,6 +306,7 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
             h2 { (t.browser) }
             (row(t.engine, "", choice(t.engine, &engines)))
             (row(t.keep_history, "", switch(t.keep_history, s.keep_history, t.yes, t.no, Change::KeepHistory)))
+            @if crate::blocker::AVAILABLE { (row(t.blocker, t.blocker_hint, switch(t.blocker, s.block_ads, t.yes, t.no, Change::BlockAds))) }
             h2 { (t.assistant_source) }
             (row(t.assistant_account, t.assistant_account_hint, choice(t.assistant_account, &providers(Provider::SITES))))
             (row(t.assistant_direct, t.assistant_direct_hint, choice(t.assistant_direct, &providers(Provider::DIRECT))))
@@ -289,6 +322,11 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
                     button.button { (t.save) }
                 }
             }
+            h2 { (t.backup) }
+            (row(t.backup_row, t.backup_hint, html! {
+                div.two { button.button data-do=(json(&Command::SaveBackup)) { (t.backup_save) } button.button data-do=(json(&Command::OpenBackup)) { (t.backup_open) } }
+            }))
+            @if let Some(notice) = &state.notice { p.notice role="status" { (notice) } }
             h2 { (t.privacy) }
             p.row { (t.privacy_text) }
             footer {

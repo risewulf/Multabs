@@ -196,7 +196,7 @@ input::placeholder { color: var(--soft); opacity: 1; }
 .nothing small { font-size: 13px; font-weight: 400; color: var(--soft); }
 
 .account-form { min-height: 100%; width: min(380px, 100% - 40px); margin: 0 auto; padding: 32px 0; display: flex; flex-direction: column; justify-content: center; gap: 20px; --behind: var(--raised); }
-.account-form .account-icon { width: 72px; }
+.account-form > .account-icon { width: 72px; }
 .field { border: 0; padding: 0; display: grid; gap: 8px; font-weight: 560; }
 .field legend { padding: 0; margin-bottom: 8px; }
 .field input:not([type='radio']) { height: 42px; padding: 0 14px; border: 0; border-radius: 11px; background: var(--lifted); font-size: 15px; font-weight: 400; user-select: text; }
@@ -256,6 +256,22 @@ input::placeholder { color: var(--soft); opacity: 1; }
 .account-icon.bare .site-icon svg { width: 62%; height: 62%; }
 .sidebar-foot .label { flex: 1; }
 .switch[aria-pressed='true'] { background: var(--lifted); color: var(--ink); }
+
+/* Groups */
+.group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 2px 0; }
+.group-head h2 { padding-bottom: 0; }
+.group-head .tool { width: 24px; height: 24px; }
+.group-icon { flex: none; display: grid; grid-template-columns: auto auto; place-content: center; gap: 2px; background: var(--press); overflow: hidden; }
+.group-icon .site-icon { border-radius: 3px !important; }
+.group-icon .site-icon > svg { width: 62%; height: 62%; }
+.picks { display: flex; flex-direction: column; gap: 2px; margin: 0 -10px; max-height: 44vh; overflow-y: auto; }
+.line:disabled { opacity: 0.4; }
+.place { flex: none !important; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 650; }
+.line[aria-pressed='true'] .place { background: var(--accent); color: var(--on-accent); }
+.line[aria-pressed='false'] .place { box-shadow: inset 0 0 0 1.5px var(--quiet); }
+.account-form .line > b { flex: 1; }
+.two { display: flex; flex-wrap: wrap; gap: 8px; }
+.notice { padding: 4px 0; font-weight: 560; }
 
 /* Assistant */
 .assistant { position: fixed; border-radius: 10px; background: var(--raised); display: flex; flex-direction: column; overflow: hidden; }

@@ -1,10 +1,10 @@
 //! The websites on screen: one web view for each awake tab, each in the storage of its account.
 
-use crate::{Outbox, actor::Message, platform, sessions::Sessions, state::{Screen, State}};
+use crate::{Outbox, actor::Message, blocker::Blocker, platform, sessions::Sessions, state::{Screen, State}};
 use multabs_core::geometry::{ASSISTANT_BAR, PANE_BAR, Rect};
 use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window,
+    AppHandle, LogicalPosition, LogicalSize, PhysicalPosition, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window, window::WindowBuilder,
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder},
 };
 
@@ -25,6 +25,35 @@ struct Live {
     hidden_since: Option<Instant>,
 }
 
+const MINI: (f64, f64) = (480.0, 270.0);
+/// In the mini window the video fills everything. Its parents must not trap it, so they lose what would.
+const MINI_ON: &str = r#"(() => {
+  const size = (v) => v.clientWidth * v.clientHeight
+  const video = [...document.querySelectorAll('video')].sort((a, b) => size(b) - size(a))[0]
+  if (!video || size(video) < 20000) return
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(`
+    html, body { overflow: hidden !important; background: #000 !important }
+    body * { visibility: hidden !important; transform: none !important; filter: none !important; perspective: none !important;
+      contain: none !important; container-type: normal !important; will-change: auto !important; backdrop-filter: none !important }
+    video[data-multabs-mini] { visibility: visible !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important;
+      width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important;
+      object-fit: contain !important; background: #000 !important }`)
+  video.dataset.multabsMini = ''
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+  Object.defineProperty(window, '__multabsMini', { configurable: true, value: () => {
+    delete video.dataset.multabsMini
+    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet)
+    delete window.__multabsMini
+  } })
+})()"#;
+const MINI_OFF: &str = "window.__multabsMini?.()";
+
+struct Mini {
+    tab: String,
+    window: Window,
+}
+
 struct Assistant {
     webview: Webview,
     site: &'static str,
@@ -37,11 +66,13 @@ pub struct Views {
     outbox: Outbox,
     live: HashMap<String, Live>,
     assistant: Option<Assistant>,
+    mini: Option<Mini>,
+    blocker: Blocker,
 }
 
 impl Views {
-    pub fn new(app: AppHandle, window: Window, outbox: Outbox) -> Self {
-        Self { app, window, outbox, live: HashMap::new(), assistant: None }
+    pub fn new(app: AppHandle, window: Window, outbox: Outbox, blocker: Blocker) -> Self {
+        Self { app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker }
     }
 
     pub fn get(&self, tab: &str) -> Option<&Webview> {
@@ -55,6 +86,7 @@ impl Views {
             self.close(&tab, sessions);
         }
 
+        self.sync_mini(state, sessions);
         let mut places: HashMap<String, Rect> = HashMap::new();
         let full = Rect { x: 0.0, y: 0.0, width: state.width, height: state.height };
         if let Some(tab) = &state.fullscreen {
@@ -62,6 +94,10 @@ impl Views {
         } else if state.screen == Screen::Panes {
             let shown = state.workspace.panes.iter().zip(state.layout().panes());
             places.extend(shown.filter_map(|(tab, rect)| Some((tab.clone()?, rect.below(PANE_BAR)))));
+        }
+        if let Some(mini) = &self.mini {
+            let size = mini.window.inner_size().unwrap_or_default().to_logical::<f64>(mini.window.scale_factor().unwrap_or(1.0));
+            places.insert(mini.tab.clone(), Rect { x: 0.0, y: 0.0, width: size.width, height: size.height });
         }
         for tab in places.keys() {
             if !self.live.contains_key(tab) && self.create(tab, state, sessions).is_none() {
@@ -98,9 +134,86 @@ impl Views {
             let _ = keeper.close();
         }
         let webview = webview.ok()?;
+        #[cfg(windows)]
+        {
+            let blocker = self.blocker.clone();
+            let _ = webview.with_webview(move |view| {
+                let asked = crate::refuse::refuse_requests(&view.controller(), &view.environment(), move |url, page, kind| blocker.refuses(url, page, kind));
+                if let Err(error) = asked {
+                    note!("ads cannot be blocked: {error}");
+                }
+            });
+        }
         self.live.insert(id.to_owned(), Live { webview, account, muted: false, place: None, hidden_since: None });
         state.status.insert(id.to_owned(), crate::state::Status { loading: true, back: false, forward: false });
         Some(())
+    }
+
+    /// Hides what ads leave behind on a page.
+    pub fn hide_ads(&self, tab: &str, page: &str) {
+        let hidden = self.blocker.hidden(page);
+        if let Some(live) = self.live.get(tab).filter(|_| !hidden.is_empty()) {
+            let _ = live.webview.eval(crate::blocker::style_script(&crate::blocker::hiding_css(&hidden)));
+        }
+    }
+
+    /// Moves a page to the mini window or back. The page is the same one, so a video keeps playing.
+    fn sync_mini(&mut self, state: &mut State, sessions: &mut Sessions) {
+        state.mini = state.mini.take().filter(|id| state.workspace.tab(id).is_some_and(|t| !t.url.is_empty()));
+        if self.mini.as_ref().map(|m| &m.tab) == state.mini.as_ref() {
+            return;
+        }
+        if let Some(mini) = self.mini.take() {
+            if let Some(live) = self.live.get_mut(&mini.tab) {
+                let _ = live.webview.eval(MINI_OFF);
+                let _ = live.webview.hide();
+                if let Err(error) = live.webview.reparent(&self.window) {
+                    note!("the page could not come back: {error}");
+                }
+                live.place = None;
+            }
+            let _ = mini.window.destroy();
+        }
+        let Some(tab) = state.mini.clone() else { return };
+        if !self.live.contains_key(&tab) && self.create(&tab, state, sessions).is_none() {
+            state.mini = None;
+            return;
+        }
+        let title = state.workspace.tab(&tab).map_or_else(String::new, |t| multabs_core::address::bare_title(&t.title).to_owned());
+        let window = WindowBuilder::new(&self.app, "mini")
+            .title(if title.is_empty() { "Multabs" } else { &title })
+            .inner_size(MINI.0, MINI.1)
+            .min_inner_size(240.0, 135.0)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .theme(self.window.theme().ok())
+            .build();
+        let moved = window.and_then(|window| {
+            // In the corner, where it covers the least.
+            if let Ok(Some(screen)) = self.window.current_monitor() {
+                let (area, scale, size) = (screen.work_area(), screen.scale_factor(), window.outer_size()?);
+                // Some systems do not know the size of a window that is not on screen yet.
+                let (width, height) = (size.width.max((MINI.0 * scale) as u32), size.height.max((MINI.1 * scale) as u32));
+                let edge = (16.0 * scale) as i32;
+                let x = area.position.x + area.size.width as i32 - width as i32 - edge;
+                let y = area.position.y + area.size.height as i32 - height as i32 - edge;
+                window.set_position(PhysicalPosition::new(x, y))?;
+            }
+            if let Some(live) = self.live.get_mut(&tab) {
+                live.webview.reparent(&window)?;
+                live.webview.show()?;
+                live.place = None;
+                let _ = live.webview.eval(MINI_ON);
+            }
+            Ok(window)
+        });
+        match moved {
+            Ok(window) => self.mini = Some(Mini { tab, window }),
+            Err(error) => {
+                note!("no mini window: {error}");
+                state.mini = None;
+            }
+        }
     }
 
     fn close(&mut self, tab: &str, sessions: &mut Sessions) {

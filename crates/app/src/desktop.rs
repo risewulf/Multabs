@@ -82,7 +82,9 @@ pub fn account_menu(app: &AppHandle, window: &Window, state: &State, account: &s
         menu.append(&item("mute", if account.muted { t.unmute } else { t.mute })?)?;
     }
     menu.append(&item("edit", t.edit_account)?)?;
-    if tab.is_some() {
+    if let Some(tab) = tab {
+        let there = state.mini.as_deref() == Some(tab);
+        menu.append(&item("mini", if there { t.mini_back } else { t.mini })?)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
         menu.append(&item("close", t.close_tab)?)?;
     }
@@ -91,6 +93,12 @@ pub fn account_menu(app: &AppHandle, window: &Window, state: &State, account: &s
         menu.append(&item("remove", t.remove_account)?)?;
     }
     window.popup_menu(&menu)
+}
+
+pub fn group_menu(app: &AppHandle, window: &Window, state: &State, group: &str) -> tauri::Result<()> {
+    let t = state.texts;
+    let item = |action: &str, text: &str| MenuItem::with_id(app, format!("{action} {group}"), text, true, None::<&str>);
+    window.popup_menu(&Menu::with_items(app, &[&item("edit-group", t.edit_group)?, &item("remove-group", t.remove_group)?])?)
 }
 
 /// The number of unread messages on the taskbar or the Dock.
