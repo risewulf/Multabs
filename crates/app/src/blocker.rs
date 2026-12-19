@@ -29,11 +29,12 @@ struct Inner {
 pub struct Blocker(Arc<RwLock<Inner>>);
 
 impl Blocker {
-    pub fn configure(&self, settings: &Settings) {
-        if let Ok(mut inner) = self.0.write() {
-            inner.on = settings.block_ads;
-            inner.allowed = settings.ads_allowed.iter().cloned().collect();
-        }
+    /// Returns true when this turns the blocker on, which then needs its lists.
+    pub fn configure(&self, settings: &Settings) -> bool {
+        let Ok(mut inner) = self.0.write() else { return false };
+        let before = std::mem::replace(&mut inner.on, settings.block_ads);
+        inner.allowed = settings.ads_allowed.iter().cloned().collect();
+        inner.on && !before
     }
 
     /// Whether a page may not load this. `kind` is the filter lists' own word for it: "script", "image"…
@@ -62,7 +63,8 @@ impl Blocker {
         }
     }
 
-    /// Uses the lists on disk at once, then fetches those that are missing or old.
+    /// Uses the lists on disk at once, then fetches those that are missing or old. To call only
+    /// when the blocker is on: nothing is fetched for someone who turned it off.
     pub fn start(&self, data: &Path) {
         if !AVAILABLE {
             return;
@@ -155,8 +157,10 @@ mod tests {
         blocker.configure(&Settings { ads_allowed: vec!["news.example".into()], ..Default::default() });
         assert!(!blocker.refuses(ad, page, "script") && blocker.hidden(page).is_empty());
         assert!(blocker.refuses(ad, "https://other.example/", "script"));
-        blocker.configure(&Settings { block_ads: false, ..Default::default() });
+        assert!(!blocker.configure(&Settings { block_ads: false, ..Default::default() }), "off: no lists to fetch");
         assert!(!blocker.refuses(ad, "https://other.example/", "script"));
+        assert!(blocker.configure(&Settings::default()), "on again: the lists are fetched");
+        assert!(!blocker.configure(&Settings::default()), "still on: they are not fetched twice");
     }
 
     #[test]

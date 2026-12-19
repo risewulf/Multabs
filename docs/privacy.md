@@ -18,7 +18,7 @@ These requests carry nothing about you or your accounts. As with any download, t
 | What | From | When | To turn it off |
 | --- | --- | --- | --- |
 | Whether there is a new version | GitHub | A few seconds after Multabs starts, then every 6 hours | Settings, *Look for new versions* |
-| The lists of ads and trackers (Windows only) | easylist.to and adblockplus.org | When the copy on your computer is 4 days old | Settings, *Block ads and trackers* |
+| The lists of ads and trackers (Windows only) | easylist.to and adblockplus.org | When Multabs starts, if the copy on your computer is over 4 days old | Settings, *Block ads and trackers* (version 0.3.0 still downloads them) |
 | The icon of a site that is not in the catalogue | That site | When you open it | |
 
 A new version is only downloaded when you click to install it.

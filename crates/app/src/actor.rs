@@ -168,8 +168,9 @@ impl Actor {
         };
         let tray = desktop::tray(&app, outbox.clone(), &state).ok();
         let blocker = Blocker::default();
-        blocker.configure(&state.settings);
-        blocker.start(&folder);
+        if blocker.configure(&state.settings) {
+            blocker.start(&folder);
+        }
         let views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone());
         let sessions = Sessions::open(&folder);
         let mut actor = Self {
@@ -822,7 +823,9 @@ impl Actor {
         let _ = self.window.set_theme(theme(settings.theme));
         self.state.texts = Texts::pick(settings.language, &sys_locale::get_locale().unwrap_or_default());
         self.state.key_saved = settings.provider.needs_key() && vault::read(&assistant::key_name(settings.provider)).is_some();
-        self.blocker.configure(settings);
+        if self.blocker.configure(settings) {
+            self.blocker.start(&self.folder);
+        }
         if let (Some(tray), Ok(menu)) = (&self.tray, desktop::tray_menu(&self.app, &self.state)) {
             let _ = tray.set_menu(Some(menu));
         }
