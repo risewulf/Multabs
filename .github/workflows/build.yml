@@ -165,7 +165,7 @@ jobs:
           foreach ($file in 'files/Multabs-windows-x64.exe', "$env:LOCALAPPDATA/Multabs/multabs.exe") {
             $signature = Get-AuthenticodeSignature $file
             $about = (Get-Item $file).VersionInfo
-            "$file: $($signature.Status), $($signature.SignerCertificate.Subject), $($about.ProductName) $($about.ProductVersion)"
+            "${file}: $($signature.Status), $($signature.SignerCertificate.Subject), $($about.ProductName) $($about.ProductVersion)"
             # The certificate of test-signing is not one that Windows trusts, but the file must not have changed since.
             $bad = if ('${{ inputs.sign }}' -eq 'release-signing') { $signature.Status -ne 'Valid' } else { $signature.Status -in 'NotSigned', 'HashMismatch' }
             if ($bad) { exit 1 }
