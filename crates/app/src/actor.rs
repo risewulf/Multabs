@@ -1,7 +1,7 @@
 //! Owns the state. Everything that happens arrives here as a message, one at a time, so nothing can race.
 
 use crate::{
-    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, sessions::Sessions,
+    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, platform, sessions::Sessions,
     state::{Change, Chat, Command, Fields, Line, NewVersion, Page, Picked, Problem, Screen, Shelf, State, Step, WindowAction},
     store::{self, Bounds, Saved}, ui, updates, vault, views::Views,
 };
@@ -13,7 +13,7 @@ use multabs_core::{
 use serde::Deserialize;
 use std::{path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, UserAttentionType, Webview, WebviewUrl, Window,
+    AppHandle, LogicalPosition, LogicalSize, Manager, UserAttentionType, Webview, WebviewUrl, Window,
     tray::TrayIcon, webview::WebviewBuilder, window::WindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
@@ -54,6 +54,10 @@ pub enum Message {
     UpdateReady(Vec<u8>),
     UpdateFailed,
     MiniClosed,
+    /// A sign-in window has finished.
+    PopupDone(String),
+    /// The process behind a web view died: the one of its page, or the whole engine.
+    Crashed { view: String, age: u32, engine: bool, why: String },
     BackupTo(PathBuf),
     BackupFrom(PathBuf),
     Resized,
@@ -141,11 +145,7 @@ impl Actor {
             builder = builder.decorations(false);
         }
         let window = builder.build()?;
-        let interface = window.add_child(
-            WebviewBuilder::new("interface", WebviewUrl::App("index.html".into())).initialization_script(include_str!("../web/shortcuts.js")).auto_resize(),
-            LogicalPosition::new(0.0, 0.0),
-            window.inner_size()?,
-        )?;
+        let interface = interface(&window, &outbox)?;
         let key_saved = saved.settings.provider.needs_key() && vault::read(&assistant::key_name(saved.settings.provider)).is_some();
         let state = State {
             workspace: saved.workspace.with_browser(texts.browser),
@@ -153,6 +153,7 @@ impl Actor {
             library: saved.library,
             alerts: Alerts::default(),
             status: Default::default(),
+            stopped: Default::default(),
             screen: Screen::Panes,
             chat: Chat::default(),
             texts,
@@ -310,6 +311,12 @@ impl Actor {
             Message::UpdateReady(file) => self.install(&file),
             Message::UpdateFailed => self.update_step(Step::Failed),
             Message::MiniClosed => self.state.mini = None,
+            Message::PopupDone(label) => {
+                if let Some(popup) = self.app.get_webview_window(&label) {
+                    let _ = popup.destroy();
+                }
+            }
+            Message::Crashed { view, age, engine, why } => self.crashed(&view, age, engine, &why),
             Message::BackupTo(path) => {
                 let backup = Backup::of(&self.state.workspace, &self.state.library, &self.state.settings);
                 let saved = std::fs::write(path, backup.to_text()).is_ok();
@@ -331,6 +338,29 @@ impl Actor {
                 let _ = self.window.hide();
             }
             Message::CloseWindow | Message::Quit => self.leave(),
+        }
+    }
+
+    fn crashed(&mut self, view: &str, age: u32, engine: bool, why: &str) {
+        let line = format!("{} {view}: {}, {why}", now(), if engine { "the engine died" } else { "the page died" });
+        note!("{line}");
+        store::note_crash(&self.folder, &line);
+        // A page that died no longer fills the screen.
+        if self.state.fullscreen.take_if(|tab| engine || view.strip_prefix("tab-") == Some(tab)).is_some() {
+            let _ = self.window.set_fullscreen(false);
+        }
+        if view != "interface" {
+            self.views.crashed(view, age, engine, &mut self.state, &mut self.sessions);
+        } else if engine {
+            // A new web view goes above the others, so the pages are opened again over it.
+            self.views.close_all(&mut self.state, &mut self.sessions);
+            let _ = self.interface.close();
+            if let Ok(new) = interface(&self.window, &self.outbox) {
+                self.interface = new;
+                self.measure();
+            }
+        } else {
+            let _ = self.interface.reload();
         }
     }
 
@@ -455,6 +485,9 @@ impl Actor {
             Command::Back { tab } => self.run_in(&tab, "history.back()"),
             Command::Forward { tab } => self.run_in(&tab, "history.forward()"),
             Command::Reload { tab } => {
+                if self.state.stopped.remove(&tab) {
+                    return;
+                }
                 if let Some(view) = self.views.get(&tab) {
                     let _ = view.reload();
                 }
@@ -899,6 +932,7 @@ impl Actor {
         if let Some(entry) = self.state.workspace.tab_mut(tab) {
             url.clone_into(&mut entry.url);
         }
+        self.state.stopped.remove(tab);
         if let (Some(view), Ok(url)) = (self.views.get(tab), url.parse()) {
             let _ = view.navigate(url);
         }
@@ -1018,6 +1052,15 @@ impl Actor {
             self.drawn = html;
         }
     }
+}
+
+/// The web view that draws everything around the pages.
+fn interface(window: &Window, outbox: &Outbox) -> tauri::Result<Webview> {
+    let builder = WebviewBuilder::new("interface", WebviewUrl::App("index.html".into())).initialization_script(include_str!("../web/shortcuts.js")).auto_resize();
+    let webview = window.add_child(builder, LogicalPosition::new(0.0, 0.0), window.inner_size()?)?;
+    let outbox = outbox.clone();
+    platform::on_crash(&webview, move |engine, why| drop(outbox.send(Message::Crashed { view: "interface".into(), age: 0, engine, why })));
+    Ok(webview)
 }
 
 fn theme(theme: Theme) -> Option<tauri::Theme> {

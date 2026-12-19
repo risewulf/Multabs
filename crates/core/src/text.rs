@@ -127,6 +127,7 @@ texts! {
     group_name: "Group name", "Nom du groupe";
     group_name_hint: "Gaming, Work", "Gaming, Boulot";
     remove_group: "Remove group", "Supprimer le groupe";
+    page_stopped: "This page stopped working", "Cette page a cessé de fonctionner";
     mini: "Mini window", "Mini-fenêtre";
     mini_back: "Bring it back here", "La ramener ici";
     in_mini: "This page is in the mini window", "Cette page est dans la mini-fenêtre";

@@ -106,6 +106,12 @@ impl Sessions {
         self.restored.remove(account);
     }
 
+    /// To call when the last web view of an account died, or of every account with `None`: the next one
+    /// starts again from what was saved.
+    pub fn lost(&mut self, account: Option<&str>) {
+        self.restored.retain(|restored| account.is_some_and(|a| a != restored));
+    }
+
     /// Saves the cookies of an account. Writes only when something changed.
     pub fn save(&mut self, account: &str, webview: &Webview) {
         let Some(mut cookies) = platform::cookies(webview) else {

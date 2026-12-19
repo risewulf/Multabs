@@ -1,7 +1,7 @@
 //! The few things each system does its own way.
 
 use crate::sessions::SavedCookie;
-use tauri::{Webview, webview::{Cookie, cookie::{SameSite, time::OffsetDateTime}}};
+use tauri::{Webview, WebviewWindow, webview::{Cookie, cookie::{SameSite, time::OffsetDateTime}}};
 
 pub use system::*;
 
@@ -29,6 +29,29 @@ pub fn set_cookies(webview: &Webview, cookies: &[SavedCookie]) {
 #[cfg(not(windows))]
 mod system {
     use super::*;
+
+    /// Tells when the process behind a page dies, which leaves the page empty. macOS says it in main.rs.
+    pub fn on_crash(webview: &Webview, tell: impl Fn(bool, String) + Send + 'static) {
+        #[cfg(target_os = "linux")]
+        let _ = webview.with_webview(move |view| {
+            webkit2gtk::WebViewExt::connect_web_process_terminated(&view.inner(), move |_, reason| tell(false, format!("{reason:?}")));
+        });
+        #[cfg(not(target_os = "linux"))]
+        let _ = (webview, tell);
+    }
+
+    /// Tells when a page closes itself, as sign-in windows do.
+    pub fn on_closed(window: &WebviewWindow, tell: impl Fn() + Send + 'static) {
+        #[cfg(target_os = "linux")]
+        let _ = window.with_webview(move |view| {
+            webkit2gtk::glib::object::ObjectExt::connect_local(&view.inner(), "destroy", false, move |_| {
+                tell();
+                None
+            });
+        });
+        #[cfg(not(target_os = "linux"))]
+        let _ = (window, tell);
+    }
 
     pub fn cookies(webview: &Webview) -> Option<Vec<SavedCookie>> {
         let cookies = webview.cookies().ok()?;
@@ -60,8 +83,54 @@ mod system {
 mod system {
     use super::*;
     use std::{sync::mpsc, time::Duration};
-    use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, take_pwstr};
+    use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler, WindowCloseRequestedEventHandler, take_pwstr};
     use windows_core::{BOOL, Interface, PCWSTR, PWSTR};
+
+    /// Tells when a process behind a web view dies, which leaves it empty: the one of its page, or the
+    /// engine itself (true), which takes every page with it. The others come back on their own.
+    pub fn on_crash(webview: &Webview, tell: impl Fn(bool, String) + Send + 'static) {
+        let _ = webview.with_webview(move |view| {
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_, failure| {
+                let Some(failure) = failure else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                unsafe { failure.ProcessFailedKind(&mut kind)? };
+                if matches!(kind, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                    tell(kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, unsafe { reason(&failure) });
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            if let Err(error) = unsafe { view.controller().CoreWebView2().and_then(|v| v.add_ProcessFailed(&handler, &mut token)) } {
+                note!("crashes will not be seen: {error}");
+            }
+        });
+    }
+
+    unsafe fn reason(failure: &ICoreWebView2ProcessFailedEventArgs) -> String {
+        let (mut reason, mut code, mut module) = (COREWEBVIEW2_PROCESS_FAILED_REASON::default(), 0, PWSTR::null());
+        unsafe {
+            if let Ok(more) = failure.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                let _ = more.Reason(&mut reason);
+                let _ = more.ExitCode(&mut code);
+            }
+            if let Ok(more) = failure.cast::<ICoreWebView2ProcessFailedEventArgs3>() {
+                let _ = more.FailureSourceModulePath(&mut module);
+            }
+        }
+        format!("reason {}, exit code {code:#x}, module {:?}", reason.0, take_pwstr(module))
+    }
+
+    /// Tells when a page closes itself, as sign-in windows do.
+    pub fn on_closed(window: &WebviewWindow, tell: impl Fn() + Send + 'static) {
+        let _ = window.with_webview(move |view| {
+            let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                tell();
+                Ok(())
+            }));
+            let mut token = 0;
+            let _ = unsafe { view.controller().CoreWebView2().and_then(|v| v.add_WindowCloseRequested(&handler, &mut token)) };
+        });
+    }
 
     /// Asked directly, because only the engine knows if a cookie is for one host or its subdomains too.
     pub fn cookies(webview: &Webview) -> Option<Vec<SavedCookie>> {

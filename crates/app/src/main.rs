@@ -63,6 +63,14 @@ fn main() {
         }));
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let crash = outbox.clone();
+        builder = builder.on_web_content_process_terminate(move |view| {
+            let _ = crash.send(Message::Crashed { view: view.label().to_owned(), age: 0, engine: false, why: String::new() });
+        });
+    }
+
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

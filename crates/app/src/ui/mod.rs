@@ -253,6 +253,10 @@ fn panes(state: &State) -> Markup {
                             p { (state.texts.in_mini) }
                             button.button data-do=(json(&Command::Mini { tab: tab.id.clone() })) { (state.texts.mini_back) }
                         },
+                        Some(tab) if state.stopped.contains(&tab.id) => div.pane-empty {
+                            p { (state.texts.page_stopped) }
+                            button.button data-do=(json(&Command::Reload { tab: tab.id.clone() })) { (state.texts.reload) }
+                        },
                         Some(tab) if tab.url.is_empty() => (screens::start(state, tab, index == ws.focused)),
                         Some(_) => {}
                     }
@@ -281,7 +285,7 @@ fn pane_bar(state: &State, tab: &Tab, account: &Account) -> Markup {
         div.pane-nav {
             (nav("back", t.back, Command::Back { tab: id() }, status.is_some_and(|s| s.back)))
             (nav("forward", t.forward, Command::Forward { tab: id() }, status.is_some_and(|s| s.forward)))
-            (nav("reload", t.reload, Command::Reload { tab: id() }, status.is_some()))
+            (nav("reload", t.reload, Command::Reload { tab: id() }, status.is_some() || state.stopped.contains(&tab.id)))
         }
         form.address id={ "address-" (tab.id) } data-form=(json(&Command::Go { tab: id(), fields: Default::default() })) {
             @if !account.is_browser() { span.who { (account.name) } }

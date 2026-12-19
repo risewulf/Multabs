@@ -84,6 +84,8 @@ jobs:
           node tests/restart.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
           if ($LASTEXITCODE) { exit 1 }
           node tests/blocker.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          node tests/pages.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./files/Multabs-linux-amd64.deb
@@ -100,7 +102,7 @@ jobs:
           Start-Sleep 25
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          New-Item -ItemType Directory pictures | Out-Null
+          New-Item -ItemType Directory pictures -Force | Out-Null
           # First the app as it opens, then with its page in the mini window.
           foreach ($name in 'app', 'mini') {
             if ($name -eq 'mini') {

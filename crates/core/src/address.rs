@@ -111,7 +111,7 @@ pub fn unread(title: &str) -> u32 {
 fn leading_count(title: &str) -> Option<(u32, &str)> {
     let (inside, rest) = title.strip_prefix('(')?.split_once(')')?;
     let digits = inside.strip_suffix('+').unwrap_or(inside);
-    (1..=4).contains(&digits.len()).then(|| digits.parse().ok()).flatten().map(|count| (count, rest))
+    (1..=6).contains(&digits.len()).then(|| digits.parse().ok()).flatten().map(|count| (count, rest))
 }
 
 /// The title without the count, which the tab already shows as a badge.
@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn unread_counts_come_from_titles() {
         let cases = [
-            ("(3) Discord | #general", 3), ("(99+) X", 99), ("Inbox (12) - me@example.com - Gmail", 12),
+            ("(3) Discord | #general", 3), ("(99+) X", 99), ("(12375) Discord | #general", 12375), ("Inbox (12) - me@example.com - Gmail", 12),
             ("Inbox (1,204) - me@example.com", 1204), ("• Discord | Friends", 1), ("GitHub", 0), ("Report (2024) final", 0),
         ];
         for (title, count) in cases {

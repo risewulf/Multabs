@@ -10,7 +10,7 @@ use multabs_core::{
     workspace::Workspace,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Screen {
@@ -175,6 +175,8 @@ pub struct State {
     pub library: Library,
     pub alerts: Alerts,
     pub status: HashMap<String, Status>,
+    /// Tabs whose page could not be opened or keeps crashing. They wait for the user to reload them.
+    pub stopped: HashSet<String>,
     pub screen: Screen,
     pub chat: Chat,
     pub texts: &'static Texts,

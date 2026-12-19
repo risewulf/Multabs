@@ -4,7 +4,7 @@ use crate::{Outbox, actor::Message, blocker::Blocker, platform, sessions::Sessio
 use multabs_core::geometry::{ASSISTANT_BAR, PANE_BAR, Rect};
 use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, PhysicalPosition, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window, window::WindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window, window::WindowBuilder,
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder},
 };
 
@@ -80,11 +80,19 @@ pub struct Views {
     assistant: Option<Assistant>,
     mini: Option<Mini>,
     blocker: Blocker,
+    /// Goes up each time the engine dies, so that what the dead pages still say is ignored.
+    age: u32,
+    crashes: Vec<(String, Instant)>,
+    /// Tabs to open again even if nobody looks at them: they were awake, and may have something to say.
+    wake: Vec<String>,
 }
+
+/// More crashes than this in a minute, and the page waits for the user.
+const PATIENCE: usize = 3;
 
 impl Views {
     pub fn new(app: AppHandle, window: Window, outbox: Outbox, blocker: Blocker) -> Self {
-        Self { app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker }
+        Self { app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker, age: 0, crashes: Vec::new(), wake: Vec::new() }
     }
 
     pub fn get(&self, tab: &str) -> Option<&Webview> {
@@ -111,10 +119,15 @@ impl Views {
             let size = mini.window.inner_size().unwrap_or_default().to_logical::<f64>(mini.window.scale_factor().unwrap_or(1.0));
             places.insert(mini.tab.clone(), Rect { x: 0.0, y: 0.0, width: size.width, height: size.height });
         }
-        for tab in places.keys() {
-            if !self.live.contains_key(tab) && self.create(tab, state, sessions).is_none() {
-                continue;
+        let wake = std::mem::take(&mut self.wake);
+        for tab in places.keys().chain(&wake) {
+            let wanted = state.workspace.tab(tab).is_some_and(|t| !t.url.is_empty()) && !state.stopped.contains(tab);
+            if wanted && !self.live.contains_key(tab) && self.create(tab, state, sessions).is_none() {
+                state.stopped.insert(tab.clone());
             }
+        }
+        for live in wake.iter().filter(|tab| !places.contains_key(*tab)).filter_map(|tab| self.live.get(tab)) {
+            let _ = live.webview.hide();
         }
         for (id, live) in &mut self.live {
             let place = places.get(id).copied();
@@ -131,6 +144,74 @@ impl Views {
         }
         self.sync_assistant(state, sessions);
         state.status.retain(|id, _| self.live.contains_key(id));
+        state.stopped.retain(|id| state.workspace.tab(id).is_some());
+    }
+
+    /// Brings back what died. A page that keeps dying is left alone until the user reloads it.
+    pub fn crashed(&mut self, view: &str, age: u32, engine: bool, state: &mut State, sessions: &mut Sessions) {
+        if age != self.age {
+            return;
+        }
+        let what = if engine { "engine" } else { view };
+        self.crashes.retain(|(_, at)| at.elapsed() < Duration::from_secs(60));
+        self.crashes.push((what.to_owned(), Instant::now()));
+        let often = self.crashes.iter().filter(|(name, _)| name == what).count() > PATIENCE;
+        if engine {
+            // Every page lived in it. The next sync opens them again.
+            self.age += 1;
+            for (tab, live) in self.live.drain() {
+                let _ = live.webview.close();
+                self.wake.push(tab);
+            }
+            if let Some(assistant) = self.assistant.take() {
+                let _ = assistant.webview.close();
+            }
+            for (_, popup) in self.app.webview_windows().into_iter().filter(|(label, _)| label.starts_with("popup-")) {
+                let _ = popup.destroy();
+            }
+            sessions.lost(None);
+            state.mini = None;
+            if often {
+                state.stopped.extend(state.workspace.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| t.id.clone()));
+            }
+        } else if let Some(tab) = view.strip_prefix("tab-") {
+            if often {
+                self.close(tab, sessions);
+                state.mini.take_if(|mini| mini == tab);
+                state.stopped.insert(tab.to_owned());
+            } else if let Some(live) = self.live.get(tab) {
+                let _ = live.webview.reload();
+            }
+        } else if let Some(assistant) = self.assistant.as_ref().filter(|_| !often) {
+            let _ = assistant.webview.reload();
+        }
+    }
+
+    /// Closes every page. The next sync opens them again.
+    pub fn close_all(&mut self, state: &mut State, sessions: &mut Sessions) {
+        state.mini = None;
+        self.sync_mini(state, sessions);
+        for tab in self.live.keys().cloned().collect::<Vec<_>>() {
+            self.close(&tab, sessions);
+            self.wake.push(tab);
+        }
+        if let Some(assistant) = self.assistant.take() {
+            sessions.release(ASSISTANT_PROFILE, &assistant.webview);
+            let _ = assistant.webview.close();
+        }
+    }
+
+    /// The system does not always say that a web view could not be made; one without a place was not.
+    fn made(&self, webview: tauri::Result<Webview>) -> Option<Webview> {
+        let webview = webview.ok()?;
+        if let Err(error) = webview.bounds() {
+            note!("{} was not made: {error}", webview.label());
+            let _ = webview.close();
+            return None;
+        }
+        let (outbox, view, age) = (self.outbox.clone(), webview.label().to_owned(), self.age);
+        platform::on_crash(&webview, move |engine, why| drop(outbox.send(Message::Crashed { view: view.clone(), age, engine, why })));
+        Some(webview)
     }
 
     fn create(&mut self, id: &str, state: &mut State, sessions: &mut Sessions) -> Option<()> {
@@ -139,13 +220,19 @@ impl Views {
         let account = tab.account_id.clone();
         let keeper = sessions.restore(&self.window, &account);
         let builder = WebviewBuilder::new(format!("tab-{id}"), WebviewUrl::External(url)).initialization_script(SITE_SCRIPT);
-        let builder = self.follow(sessions.isolate(builder, &account), id);
+        let builder = self.follow(sessions.isolate(builder, &account), id, &account);
         let hidden = (LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
-        let webview = self.window.add_child(builder, hidden.0, hidden.1);
+        let webview = self.made(self.window.add_child(builder, hidden.0, hidden.1));
         if let Some(keeper) = keeper {
             let _ = keeper.close();
         }
-        let webview = webview.ok()?;
+        let Some(webview) = webview else {
+            // The next try puts the saved session back again.
+            if !self.live.values().any(|other| other.account == account) {
+                sessions.lost(Some(&account));
+            }
+            return None;
+        };
         #[cfg(windows)]
         {
             let blocker = self.blocker.clone();
@@ -237,7 +324,7 @@ impl Views {
     }
 
     /// What every website of a tab can do, and what it tells the app.
-    fn follow(&self, builder: WebviewBuilder<tauri::Wry>, tab: &str) -> WebviewBuilder<tauri::Wry> {
+    fn follow(&self, builder: WebviewBuilder<tauri::Wry>, tab: &str, account: &str) -> WebviewBuilder<tauri::Wry> {
         let say = |tab: &str| {
             let (outbox, tab) = (self.outbox.clone(), tab.to_owned());
             move |make: &dyn Fn(String) -> Message| {
@@ -245,7 +332,7 @@ impl Views {
             }
         };
         let (title, load, opened, files) = (say(tab), say(tab), say(tab), self.outbox.clone());
-        self.popups(builder, move |url| opened(&|tab| Message::OpenedBy { tab, url: url.clone() }))
+        self.popups(builder, account, move |url| opened(&|tab| Message::OpenedBy { tab, url: url.clone() }))
             .on_document_title_changed(move |_, text| title(&|tab| Message::Title { tab, title: text.clone() }))
             .on_page_load(move |_, page| {
                 let loading = page.event() == PageLoadEvent::Started;
@@ -278,8 +365,8 @@ impl Views {
     }
 
     /// Sign-in popups open as windows that share the page's storage. Other links go to `tab`.
-    fn popups(&self, builder: WebviewBuilder<tauri::Wry>, tab: impl Fn(String) + Send + 'static) -> WebviewBuilder<tauri::Wry> {
-        let app = self.app.clone();
+    fn popups(&self, builder: WebviewBuilder<tauri::Wry>, account: &str, tab: impl Fn(String) + Send + 'static) -> WebviewBuilder<tauri::Wry> {
+        let (app, outbox, profile) = (self.app.clone(), self.outbox.clone(), crate::sessions::profile(account));
         builder
         .on_new_window(move |url, features| {
             // A window with a size is a sign-in popup and must stay one; anything else is a tab.
@@ -292,14 +379,18 @@ impl Views {
             static COUNT: AtomicU32 = AtomicU32::new(0);
             let label = format!("popup-{}", COUNT.fetch_add(1, Ordering::Relaxed));
             let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
-            let popup = WebviewWindowBuilder::new(&app, label, blank)
+            let popup = WebviewWindowBuilder::new(&app, &label, blank)
                 .window_features(features)
                 .title(url.host_str().unwrap_or("Multabs"))
                 .on_document_title_changed(|window, title| {
                     let _ = window.set_title(&title);
-                })
-                .build();
-            popup.map_or(NewWindowResponse::Deny, |window| NewWindowResponse::Create { window })
+                });
+            // Windows only links a popup to its page when both use the same storage. Elsewhere it always does.
+            let popup = if cfg!(windows) { popup.profile_identifier(profile) } else { popup };
+            let Ok(window) = popup.build() else { return NewWindowResponse::Deny };
+            let outbox = outbox.clone();
+            platform::on_closed(&window, move || drop(outbox.send(Message::PopupDone(label.clone()))));
+            NewWindowResponse::Create { window }
         })
     }
 
@@ -317,12 +408,12 @@ impl Views {
             let outbox = self.outbox.clone();
             let url = WebviewUrl::External(Url::parse(site).expect("checked by a test"));
             let builder = sessions.isolate(WebviewBuilder::new("assistant", url).initialization_script(ASSISTANT_SCRIPT), ASSISTANT_PROFILE);
-            let builder = self.popups(builder, move |url| drop(outbox.send(Message::OpenInBrowser(url))));
-            let webview = self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0));
+            let builder = self.popups(builder, ASSISTANT_PROFILE, move |url| drop(outbox.send(Message::OpenInBrowser(url))));
+            let webview = self.made(self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)));
             if let Some(keeper) = keeper {
                 let _ = keeper.close();
             }
-            self.assistant = webview.ok().map(|webview| Assistant { webview, site, place: None });
+            self.assistant = webview.map(|webview| Assistant { webview, site, place: None });
         }
         let Some(assistant) = &mut self.assistant else { return };
         if assistant.site != site {

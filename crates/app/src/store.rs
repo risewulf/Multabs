@@ -34,6 +34,16 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(temporary, path)
 }
 
+/// Keeps the reason of the last crashes, to find out later what made them. It never leaves this computer.
+pub fn note_crash(folder: &Path, line: &str) {
+    let path = folder.join("crashes.txt");
+    let before = fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<&str> = before.lines().rev().take(99).collect();
+    lines.reverse();
+    lines.push(line);
+    let _ = write(&path, (lines.join("\n") + "\n").as_bytes());
+}
+
 pub fn load(folder: &Path) -> Saved {
     let path = folder.join(NAME);
     let (text, ours) = match fs::read_to_string(&path) {
