@@ -14,12 +14,16 @@ mod actor;
 mod assistant;
 mod blocker;
 mod desktop;
+mod extensions;
+mod lock;
+mod pictures;
 mod platform;
 #[cfg(windows)]
 mod refuse;
 mod sessions;
 mod state;
 mod store;
+mod translate;
 mod ui;
 mod updates;
 mod vault;
@@ -75,6 +79,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .register_uri_scheme_protocol(pictures::SCHEME, pictures::serve)
         .manage(outbox.clone())
         .invoke_handler(tauri::generate_handler![command, site_message])
         .on_menu_event(move |_, event| {
@@ -108,6 +113,8 @@ fn main() {
                 None => app.path().app_local_data_dir()?,
             };
             std::fs::create_dir_all(&data)?;
+            store::erase_now(&data);
+            app.manage(pictures::Folder(data.clone()));
             let stop = outbox.clone();
             let _ = ctrlc::set_handler(move || {
                 let _ = stop.send(Message::Quit);

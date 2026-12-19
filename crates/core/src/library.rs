@@ -2,6 +2,7 @@
 
 use crate::catalog::rank;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const HISTORY_LIMIT: usize = 3000;
 const DOWNLOAD_LIMIT: usize = 100;
@@ -32,6 +33,24 @@ pub struct Library {
     /// Newest first.
     pub history: Vec<Page>,
     pub downloads: Vec<Download>,
+    /// The size each site was set to, in percent. Those at 100 are not listed.
+    pub zoom: BTreeMap<String, u16>,
+}
+
+const ZOOMS: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When { Today, Yesterday, ThisWeek, Earlier }
+
+/// When a page was seen, from here: `offset` is how many seconds the local time is ahead.
+pub fn when(at: u64, now: u64, offset: i64) -> When {
+    let day = |time: u64| (time as i64 + offset).div_euclid(24 * 3600);
+    match day(now) - day(at) {
+        ..=0 => When::Today,
+        1 => When::Yesterday,
+        2..7 => When::ThisWeek,
+        _ => When::Earlier,
+    }
 }
 
 impl Library {
@@ -51,6 +70,25 @@ impl Library {
             self.favourites.retain(|p| p.url != page.url || p.account_id != page.account_id);
         } else {
             self.favourites.push(page);
+        }
+    }
+
+    pub fn forget_visit(&mut self, url: &str, account: &str) {
+        self.history.retain(|p| p.url != url || p.account_id != account);
+    }
+
+    pub fn zoom_of(&self, host: &str) -> u16 {
+        self.zoom.get(host).copied().filter(|z| ZOOMS.contains(z)).unwrap_or(100)
+    }
+
+    /// One step larger or smaller, or back to the normal size with 0.
+    pub fn set_zoom(&mut self, host: &str, step: i8) {
+        let at = ZOOMS.iter().position(|z| *z == self.zoom_of(host)).unwrap_or_default();
+        let next = if step == 0 { 100 } else { ZOOMS[at.saturating_add_signed(step.signum().into()).min(ZOOMS.len() - 1)] };
+        if next == 100 {
+            self.zoom.remove(host);
+        } else {
+            self.zoom.insert(host.to_owned(), next);
         }
     }
 
@@ -136,6 +174,30 @@ mod tests {
         assert_eq!(lib.find("rust", 5).iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Rust book", "Rust"]);
         lib.toggle_favourite(page("Rust book", "https://doc.rust-lang.org/book/"));
         assert!(lib.favourites.is_empty());
+    }
+
+    #[test]
+    fn each_site_keeps_its_size() {
+        let mut lib = Library::default();
+        (0..20).for_each(|_| lib.set_zoom("a.com", 1));
+        (0..2).for_each(|_| lib.set_zoom("b.com", -1));
+        assert_eq!((lib.zoom_of("a.com"), lib.zoom_of("b.com"), lib.zoom_of("c.com")), (300, 80, 100));
+        (0..20).for_each(|_| lib.set_zoom("a.com", -1));
+        assert_eq!(lib.zoom_of("a.com"), 50);
+        lib.set_zoom("a.com", 0);
+        lib.set_zoom("b.com", 1);
+        lib.set_zoom("b.com", 1);
+        assert!(lib.zoom.is_empty());
+    }
+
+    #[test]
+    fn days_change_at_midnight_here() {
+        // 10 January 2026, 00:30 in Paris, which is still the 9th in London.
+        let (now, paris) = (1_768_001_400, 3600);
+        let hours = |h: u64| now - h * 3600;
+        assert_eq!([0, 1, 24, 25, 24 * 6, 24 * 9].map(|h| when(hours(h), now, paris)), [When::Today, When::Yesterday, When::Yesterday, When::ThisWeek, When::ThisWeek, When::Earlier]);
+        assert_eq!(when(hours(1), now, 0), When::Today);
+        assert_eq!(when(now + 60, now, paris), When::Today);
     }
 
     #[test]

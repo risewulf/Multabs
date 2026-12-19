@@ -9,7 +9,7 @@ use crate::{platform, vault::Safe};
 use multabs_core::workspace::{Account, BROWSER};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, fs, path::PathBuf, time::Duration};
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, Window, webview::WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window, webview::WebviewBuilder};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,7 +69,21 @@ impl Sessions {
         let web = self.folder.with_file_name("web");
         // Windows and macOS separate profiles inside one folder; Linux needs a folder for each.
         let folder = if cfg!(target_os = "linux") { web.join(name) } else { web };
-        builder.profile_identifier(profile(account)).data_directory(folder)
+        builder.profile_identifier(profile(account)).data_directory(folder).browser_extensions_enabled(crate::extensions::AVAILABLE)
+    }
+
+    /// The same storage, for a window of its own.
+    pub fn isolate_window<'a>(&self, builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>, account: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+        builder.profile_identifier(profile(account)).data_directory(self.folder.with_file_name("web")).browser_extensions_enabled(crate::extensions::AVAILABLE)
+    }
+
+    /// Encrypts a file that is as private as the sessions.
+    pub fn write_private(&self, name: &str, bytes: &[u8]) -> bool {
+        self.safe.lock(bytes).is_some_and(|b| crate::store::write(&self.folder.with_file_name(name), &b).is_ok())
+    }
+
+    pub fn read_private(&self, name: &str) -> Option<Vec<u8>> {
+        self.safe.unlock(&fs::read(self.folder.with_file_name(name)).ok()?)
     }
 
     /// Puts the saved cookies back. To call before opening a page of an account.

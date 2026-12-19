@@ -1,17 +1,17 @@
 //! Owns the state. Everything that happens arrives here as a message, one at a time, so nothing can race.
 
 use crate::{
-    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, platform, sessions::Sessions,
-    state::{Change, Chat, Command, Fields, Line, NewVersion, Page, Picked, Problem, Screen, Shelf, State, Step, WindowAction},
-    store::{self, Bounds, Saved}, ui, updates, vault, views::Views,
+    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, extensions::{self, Extension}, lock::{Answer, Code}, pictures, platform, sessions::Sessions,
+    state::{Change, Chat, Command, Done, Fields, Find, Include, Kept, Line, NewVersion, Page, Picked, Problem, Screen, Section, Shelf, State, Step, WindowAction, can_answer},
+    store::{self, Bounds, Saved}, translate::{self, Progress}, ui, updates, vault, views::Views,
 };
-use base64::Engine as _;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use multabs_core::{
-    address, alerts::{Alerts, Request}, backup::Backup, catalog, library::Page as Visit, settings::Theme, text::{Texts, fill},
-    workspace::{Account, BROWSER, GROUP_LIMIT, Group, Tab},
+    address, alerts::{Alerts, Request}, backup::Backup, catalog, library::Page as Visit, settings::{Backdrop, Theme, minutes}, text::{Texts, fill},
+    workspace::{Account, BROWSER, GROUP_LIMIT, Group, Space, Tab, View},
 };
 use serde::Deserialize;
-use std::{path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, UserAttentionType, Webview, WebviewUrl, Window,
     tray::TrayIcon, webview::WebviewBuilder, window::WindowBuilder,
@@ -27,6 +27,10 @@ const SLEEP_CHECK: Duration = Duration::from_secs(60);
 const FIRST_LOOK: Duration = Duration::from_secs(12);
 const LOOK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const ICON_LIMIT: usize = 200_000;
+const CHATS: &str = "chats";
+const CHAT_LIMIT: usize = 40;
+/// Puts a text in the field the user is writing in.
+const INSERT: &str = include_str!("../web/insert.js");
 
 #[derive(Clone)]
 pub enum Message {
@@ -43,10 +47,17 @@ pub enum Message {
     AlertClicked { tab: String, page_id: u32 },
     Menu(String),
     Answer { turn: u64, part: AnswerPart },
-    PageText { turn: u64, text: String },
-    /// The page in front, for the clipboard.
-    PageCopy(String),
-    CopySeen,
+    /// The text of one of the pages that go with a question.
+    PageText { turn: u64, pane: usize, text: String },
+    /// Whether a text found a field to go in.
+    Inserted { what: Done, text: String, good: bool },
+    DoneSeen,
+    PageTexts { tab: String, turn: u64, texts: Vec<String> },
+    Translated { tab: String, turn: u64, lines: usize, texts: HashMap<usize, String>, failed: bool },
+    Searched { tab: String, found: bool },
+    PageIcon { host: String, bytes: Vec<u8> },
+    Backdrop(PathBuf),
+    ExtensionAdded(Option<Extension>),
     Models(Vec<String>),
     UpdateFound(Box<tauri_plugin_updater::Update>),
     UpdateNone { asked: bool, reached: bool },
@@ -85,6 +96,18 @@ pub enum SiteMessage {
     Focus,
     Fullscreen { on: bool },
     Key { name: String },
+    /// Someone is using the page.
+    Touch,
+}
+
+/// A question waiting for the text of the pages that go with it.
+struct Asking {
+    turn: u64,
+    question: String,
+    /// For the website of the assistant, not for the app itself.
+    site: bool,
+    /// The title and address of each page, then its text once it is there.
+    pages: Vec<(String, String, Option<String>)>,
 }
 
 pub struct Actor {
@@ -104,10 +127,16 @@ pub struct Actor {
     save_at: Option<Instant>,
     turn: u64,
     answering: Option<tauri::async_runtime::JoinHandle<()>>,
-    /// A question waiting for the text of the page.
-    asking: Option<(u64, String)>,
+    asking: Option<Asking>,
+    translating: HashMap<String, tauri::async_runtime::JoinHandle<()>>,
     clipboard: Option<arboard::Clipboard>,
     update: Option<tauri_plugin_updater::Update>,
+    /// When someone last used the app.
+    touched: u64,
+    /// The notification that was clicked while the app was locked.
+    waiting: Option<(String, u32)>,
+    /// What to run in the interface once it shows the new state.
+    then: Option<&'static str>,
 }
 
 fn now() -> u64 {
@@ -146,6 +175,9 @@ impl Actor {
         }
         let window = builder.build()?;
         let interface = interface(&window, &outbox)?;
+        let (extensions, updated) = extensions::open(&folder);
+        let sessions = Sessions::open(&folder);
+        let kept = sessions.read_private(CHATS).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let key_saved = saved.settings.provider.needs_key() && vault::read(&assistant::key_name(saved.settings.provider)).is_some();
         let state = State {
             workspace: saved.workspace.with_browser(texts.browser),
@@ -155,7 +187,7 @@ impl Actor {
             status: Default::default(),
             stopped: Default::default(),
             screen: Screen::Panes,
-            chat: Chat::default(),
+            chat: Chat { kept, ..Default::default() },
             texts,
             width: bounds.width,
             height: bounds.height,
@@ -165,22 +197,37 @@ impl Actor {
             fullscreen: None,
             autostart: app.autolaunch().is_enabled().unwrap_or(false),
             key_saved,
+            locked: saved.code.is_some(),
+            code: saved.code,
+            refused: None,
+            forgot: false,
+            now: now(),
+            offset: offset(),
+            typing: None,
+            find: None,
+            translations: HashMap::new(),
+            icons: pictures::icons(&folder),
+            picture: now(),
+            extensions,
+            adding: false,
         };
         let tray = desktop::tray(&app, outbox.clone(), &state).ok();
         let blocker = Blocker::default();
         if blocker.configure(&state.settings) {
             blocker.start(&folder);
         }
-        let views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone());
-        let sessions = Sessions::open(&folder);
+        let mut views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone(), folder.clone());
+        views.updated = updated;
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
-            save_at: None, turn: 0, answering: None, asking: None, clipboard: None, update: None,
+            save_at: None, turn: 0, answering: None, asking: None, translating: HashMap::new(), clipboard: None, update: None,
+            touched: now(), waiting: None, then: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
             actor.state.screen = Screen::Add { query: String::new(), category: None, picked: None };
         }
         actor.measure();
+        actor.list_models();
         Ok(actor)
     }
 
@@ -188,7 +235,7 @@ impl Actor {
         let (mut sessions_at, mut sleep_at) = (Instant::now() + SAVE_SESSIONS_EVERY, Instant::now() + SLEEP_CHECK);
         let mut look_at = Instant::now() + FIRST_LOOK;
         loop {
-            let next = self.save_at.into_iter().chain([sessions_at, sleep_at, look_at]).min().unwrap_or(sessions_at);
+            let next = self.save_at.into_iter().chain(self.lock_at()).chain([sessions_at, sleep_at, look_at]).min().unwrap_or(sessions_at);
             let first = match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -200,6 +247,16 @@ impl Actor {
                 changed = true;
                 self.receive(message);
             }
+            (self.state.now, self.state.offset) = (now(), offset());
+            if self.lock_at().is_some_and(|at| at <= Instant::now()) {
+                // A film is watched without touching anything.
+                if self.state.fullscreen.is_some() || self.state.mini.is_some() {
+                    self.touched = now();
+                } else {
+                    self.lock();
+                    changed = true;
+                }
+            }
             let time = Instant::now();
             if self.save_at.is_some_and(|at| at <= time) {
                 self.save();
@@ -209,26 +266,43 @@ impl Actor {
                 sessions_at = Instant::now() + SAVE_SESSIONS_EVERY;
             }
             if sleep_at <= time {
-                changed |= self.views.sleep(self.state.settings.sleep_after, &mut self.sessions);
+                self.views.sleep(self.state.settings.sleep_after, &mut self.sessions);
+                // The quiet hours may have started or ended.
+                changed = true;
                 sleep_at = Instant::now() + SLEEP_CHECK;
             }
             if look_at <= time {
                 if self.state.settings.look_for_updates && self.state.update.is_none() {
                     updates::look(self.app.clone(), self.outbox.clone(), false);
                 }
+                self.refresh_extensions();
                 look_at = Instant::now() + LOOK_EVERY;
             }
             if changed {
                 self.views.sync(&mut self.state, &mut self.sessions);
                 self.draw();
+                if let Some(script) = self.then.take() {
+                    let _ = self.interface.eval(script);
+                }
             }
         }
     }
 
     fn receive(&mut self, message: Message) {
         match message {
-            Message::Command(command) => self.obey(command),
-            Message::Site { tab, message } => self.hear(&tab, message),
+            Message::Command(command) => {
+                self.touched = now();
+                // Behind the lock, only what is on the lock screen does something.
+                let open = matches!(command, Command::Ready | Command::Touch | Command::Window { .. } | Command::Unlock { .. } | Command::Forgot { .. } | Command::EraseAll);
+                if open || !self.state.locked {
+                    self.obey(command);
+                }
+            }
+            Message::Site { tab, message } => {
+                if !self.state.locked || !matches!(message, SiteMessage::Focus | SiteMessage::Fullscreen { .. } | SiteMessage::Key { .. }) {
+                    self.hear(&tab, message);
+                }
+            }
             Message::Title { tab, title } => {
                 if let Some(tab) = self.state.workspace.tab_mut(&tab) {
                     let page = self.state.library.history.iter_mut().find(|p| p.url == tab.url && p.account_id == tab.account_id);
@@ -243,8 +317,12 @@ impl Actor {
                 if let Some(status) = self.state.status.get_mut(&tab) {
                     status.loading = loading;
                 }
+                // The engine may go back to the normal size with a new page.
+                self.views.forget_zoom(&tab);
                 if loading {
                     self.views.hide_ads(&tab, &url);
+                    self.forget_translation(&tab);
+                    self.state.find.take_if(|f| f.tab == tab);
                 } else {
                     self.arrived(&tab, &url);
                 }
@@ -254,7 +332,12 @@ impl Actor {
                     self.new_tab(&account, &url);
                 }
             }
-            Message::AssistantKey(name) => self.pressed(&name, None),
+            Message::AssistantKey(name) => {
+                self.touched = now();
+                if name != "touch" && !self.state.locked {
+                    self.pressed(&name, None);
+                }
+            }
             Message::OpenInBrowser(url) => self.new_tab(BROWSER, &url),
             Message::Download { url, path } => {
                 self.state.library.start_download(url, path);
@@ -272,7 +355,11 @@ impl Actor {
             }
             Message::AlertClicked { tab, page_id } => {
                 self.raise();
-                self.open_alert(&tab, page_id);
+                if self.state.locked {
+                    self.waiting = Some((tab, page_id));
+                } else {
+                    self.open_alert(&tab, page_id);
+                }
             }
             Message::Menu(id) => self.chosen(&id),
             Message::Answer { turn, part } => {
@@ -280,23 +367,85 @@ impl Actor {
                     self.heard(part);
                 }
             }
-            Message::PageText { turn, text } => {
-                if let Some((_, question)) = self.asking.take_if(|(t, _)| *t == turn) {
-                    let page = self.state.workspace.focused_tab().map(|t| format!("{}\n{}\n\n{text}", t.title, t.url));
-                    self.ask(question, page);
+            Message::PageText { turn, pane, text } => {
+                let Some(asking) = self.asking.as_mut().filter(|a| a.turn == turn) else { return };
+                if let Some((_, _, place)) = asking.pages.get_mut(pane) {
+                    *place = Some(text);
+                }
+                if asking.pages.iter().all(|(_, _, text)| text.is_some()) {
+                    self.pages_read();
                 }
             }
-            Message::PageCopy(text) => {
-                let page = self.state.workspace.focused_tab().map(|t| format!("{}\n{}\n\n{text}", address::bare_title(&t.title), t.url));
-                let copied = page.is_some_and(|page| self.clipboard().is_some_and(|c| c.set_text(page).is_ok()));
-                self.state.chat.copied = copied;
-                let outbox = self.outbox.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(4));
-                    let _ = outbox.send(Message::CopySeen);
+            Message::Inserted { what, text, good } => {
+                let what = if good {
+                    what
+                } else if !self.clipboard().is_some_and(|c| c.set_text(text).is_ok()) {
+                    return;
+                } else if let Done::Inserted(line) = what {
+                    // No field to write in: the text is at least ready to paste.
+                    Done::Copied(line)
+                } else {
+                    Done::CopiedForChat
+                };
+                self.done(what);
+            }
+            Message::DoneSeen => self.state.chat.done = None,
+            Message::PageTexts { tab, turn, texts } => {
+                let Some(progress) = self.state.translations.get_mut(&tab).filter(|p| p.turn == turn) else { return };
+                progress.total = texts.len();
+                progress.failed = texts.is_empty();
+                if !texts.is_empty() {
+                    let (provider, model) = (self.state.settings.provider, self.state.settings.model.clone());
+                    let language = if self.state.texts.code == "fr" { "French" } else { "English" };
+                    self.translating.insert(tab.clone(), translate::start(tab, turn, &texts, provider, model, language, self.outbox.clone()));
+                }
+            }
+            Message::Translated { tab, turn, lines, texts, failed } => {
+                let Some(progress) = self.state.translations.get_mut(&tab).filter(|p| p.turn == turn) else { return };
+                if failed {
+                    // Asking again and again would not help, and may cost money.
+                    progress.failed = true;
+                    if let Some(work) = self.translating.remove(&tab) {
+                        work.abort();
+                    }
+                } else {
+                    progress.done += lines;
+                }
+                let texts = serde_json::to_string(&texts).expect("texts are plain data");
+                self.run_in(&tab, &format!("window.__multabsTranslation?.put({texts})"));
+            }
+            Message::Searched { tab, found } => {
+                if let Some(find) = self.state.find.as_mut().filter(|f| f.tab == tab) {
+                    find.missing = !found && !find.text.is_empty();
+                }
+            }
+            Message::PageIcon { host, bytes } => {
+                if pictures::keep_icon(&self.folder, &host, &bytes) {
+                    self.state.icons.insert(host);
+                }
+            }
+            Message::Backdrop(path) => {
+                if pictures::keep_backdrop(&self.folder, &path) {
+                    self.state.picture = now();
+                    self.change(Change::Backdrop(Backdrop::Own));
+                } else {
+                    self.state.notice = Some(self.state.texts.backdrop_failed.to_owned());
+                }
+            }
+            Message::ExtensionAdded(extension) => {
+                self.state.adding = false;
+                let t = self.state.texts;
+                self.state.notice = Some(match extension {
+                    Some(extension) => {
+                        self.views.add_extension(&extension);
+                        let said = fill(t.extension_added, "name", &extension.name);
+                        self.state.extensions.retain(|e| e.id != extension.id);
+                        self.state.extensions.push(extension);
+                        said
+                    }
+                    None => t.extension_failed.to_owned(),
                 });
             }
-            Message::CopySeen => self.state.chat.copied = false,
             Message::Models(models) => self.models = models,
             Message::UpdateFound(update) => {
                 self.state.update = Some(NewVersion { version: update.version.clone(), step: Step::Found });
@@ -391,6 +540,10 @@ impl Actor {
             Command::OpenAccount { account } => match self.state.workspace.next_tab_of(&account) {
                 Some(tab) => self.open_tab(&tab),
                 None => {
+                    if !self.state.workspace.lists(&account) {
+                        let home = self.state.workspace.spaces.iter().find(|s| s.accounts.contains(&account)).map(|s| s.id.clone());
+                        self.state.workspace.enter(home.as_deref());
+                    }
                     let url = self.state.workspace.account(&account).map(|a| a.url.clone());
                     if let Some(url) = url {
                         self.new_tab(&account, &url);
@@ -456,10 +609,43 @@ impl Actor {
                 }
             }
 
+            Command::Enter { space } => {
+                self.state.workspace.enter(space.as_deref());
+                self.show(Screen::Panes);
+                self.focus_front();
+            }
+            Command::SpaceMenu { space } => drop(desktop::space_menu(&self.app, &self.window, &self.state, space.as_deref())),
+            Command::NewSpace => self.show(Screen::Space { id: None, picked: Vec::new() }),
+            Command::PickForSpace { account } => {
+                if let Screen::Space { picked, .. } = &mut self.state.screen {
+                    match picked.iter().position(|id| *id == account) {
+                        Some(at) => drop(picked.remove(at)),
+                        None => picked.push(account),
+                    }
+                }
+            }
+            Command::SaveSpace { fields } => {
+                let Screen::Space { id, picked } = self.state.screen.clone() else { return };
+                let name: String = field(&fields, "name").chars().take(30).collect();
+                if !name.is_empty() {
+                    let id = id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+                    self.state.workspace.save_space(Space { id: id.clone(), name, color: color(&fields), accounts: picked, view: View::default() });
+                    self.state.workspace.enter(Some(&id));
+                    self.show(Screen::Panes);
+                }
+            }
+
             Command::OpenTab { tab } => self.open_tab(&tab),
             Command::CloseTab { tab } => {
                 self.state.workspace.close(&tab);
+                self.forget_translation(&tab);
+                self.focus_front();
                 self.save_soon();
+            }
+            Command::Reopen => {
+                if let Some(tab) = self.state.workspace.reopen() {
+                    self.open_tab(&tab);
+                }
             }
             Command::MoveTab { tab, index } => {
                 self.state.workspace.move_tab(&tab, index);
@@ -469,7 +655,31 @@ impl Actor {
                 let url = self.state.workspace.account(&account).map(|a| a.url.clone()).unwrap_or_default();
                 self.new_tab(&account, &url);
             }
+            Command::Suggest { tab, fields } => {
+                let text = field(&fields, "address").to_owned();
+                self.state.typing = (!text.is_empty() && self.state.screen == Screen::Panes).then_some((tab, text));
+            }
+            Command::StopSuggesting => self.state.typing = None,
+            Command::Open { tab, url } => {
+                self.state.typing = None;
+                self.go(&tab, &url);
+            }
+            Command::Find { fields } => {
+                let Some(find) = &mut self.state.find else { return };
+                field(&fields, "text").clone_into(&mut find.text);
+                find.missing = false;
+                self.find(false, true);
+            }
+            Command::FindNext { back } => self.find(back, false),
+            Command::Zoom { tab, step } => {
+                if let Some(host) = self.state.workspace.tab(&tab).filter(|t| !t.url.is_empty()).map(|t| address::host(&t.url)) {
+                    self.state.library.set_zoom(&host, step);
+                    self.save_soon();
+                }
+            }
+            Command::Translate { tab } => self.translate(&tab),
             Command::Go { tab, fields } => {
+                self.state.typing = None;
                 if let Some(url) = address::resolve(field(&fields, "address"), self.state.settings.engine) {
                     self.go(&tab, url.as_str());
                 }
@@ -532,11 +742,11 @@ impl Actor {
 
             Command::Show { screen } => self.show(match screen {
                 Page::Panes => Screen::Panes,
-                Page::Favourites => Screen::Library(Shelf::Favourites),
-                Page::History => Screen::Library(Shelf::History),
-                Page::Downloads => Screen::Library(Shelf::Downloads),
+                Page::Favourites => Screen::Library(Shelf::Favourites, String::new()),
+                Page::History => Screen::Library(Shelf::History, String::new()),
+                Page::Downloads => Screen::Library(Shelf::Downloads, String::new()),
                 Page::Alerts => Screen::Alerts,
-                Page::Settings => Screen::Settings,
+                Page::Settings => Screen::Settings(Section::General),
                 Page::GoTo => Screen::GoTo(String::new()),
             }),
             Command::GoTo { fields } => {
@@ -550,8 +760,17 @@ impl Actor {
                     self.obey(result.command);
                 }
             }
+            Command::SearchLibrary { fields } => {
+                if let Screen::Library(_, query) = &mut self.state.screen {
+                    *query = field(&fields, "query").to_owned();
+                }
+            }
+            Command::ForgetVisit { account, url } => {
+                self.state.library.forget_visit(&url, &account);
+                self.save_soon();
+            }
             Command::ClearHistory => {
-                self.state.library.history.clear();
+                self.clear_history();
                 self.save_soon();
             }
             Command::ShowDownload { path } => {
@@ -572,10 +791,92 @@ impl Actor {
             }
             Command::ToggleAssistant => {
                 self.state.settings.assistant_open = !self.state.settings.assistant_open;
+                if self.models.is_empty() {
+                    self.list_models();
+                }
                 self.save_soon();
             }
             Command::ToggleQuiet => self.change(Change::DoNotDisturb(!self.state.settings.do_not_disturb)),
             Command::Set { change } => self.change(change),
+            Command::Configure { section } => self.show(Screen::Settings(section)),
+            Command::SetAccent { fields } => {
+                self.state.settings.set_accent(field(&fields, "accent"));
+                self.save_soon();
+            }
+            Command::SetQuietHours { fields } => {
+                let settings = &mut self.state.settings;
+                settings.quiet_from = minutes(field(&fields, "from")).unwrap_or(settings.quiet_from);
+                settings.quiet_to = minutes(field(&fields, "to")).unwrap_or(settings.quiet_to);
+                self.save_soon();
+            }
+            Command::ChooseBackdrop => {
+                let outbox = self.outbox.clone();
+                self.app.dialog().file().set_parent(&self.window).add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif"]).pick_file(move |path| {
+                    if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                        let _ = outbox.send(Message::Backdrop(path));
+                    }
+                });
+            }
+            Command::AddExtension { fields } => {
+                let t = self.state.texts;
+                match extensions::id_in(field(&fields, "link")) {
+                    Some(id) if extensions::AVAILABLE && !self.state.adding => {
+                        (self.state.adding, self.state.notice) = (true, None);
+                        let (folder, outbox) = (self.folder.clone(), self.outbox.clone());
+                        tauri::async_runtime::spawn(async move {
+                            let _ = outbox.send(Message::ExtensionAdded(extensions::download(folder, id, false).await));
+                        });
+                    }
+                    Some(_) => {}
+                    None => self.state.notice = Some(t.extension_failed.to_owned()),
+                }
+            }
+            Command::RemoveExtension { id } => {
+                if self.state.extensions.iter().any(|e| e.id == id) {
+                    self.state.extensions.retain(|e| e.id != id);
+                    self.views.remove_extension(&id);
+                    let _ = std::fs::remove_dir_all(extensions::place(&self.folder, &id));
+                    self.state.notice = Some(self.state.texts.extension_removed.to_owned());
+                }
+            }
+            Command::OpenExtension { id } => {
+                if let Some(extension) = self.state.extensions.iter().find(|e| e.id == id) {
+                    self.views.open_extension(extension, &self.state, &self.sessions);
+                }
+            }
+
+            Command::Touch => {}
+            Command::Lock => self.lock(),
+            Command::Unlock { fields } => self.unlock(field(&fields, "code")),
+            Command::Forgot { asked } => self.state.forgot = asked && self.state.locked,
+            Command::EraseAll => {
+                if self.state.forgot && store::erase_later(&self.folder).is_ok() {
+                    // Nothing is saved on the way out: it would be there again.
+                    self.app.restart();
+                }
+            }
+            Command::SetCode { fields } => {
+                let t = self.state.texts;
+                if !self.code_is_right(field(&fields, "current")) {
+                    return;
+                }
+                self.state.notice = Some(match Code::new(field(&fields, "code")) {
+                    Some(code) => {
+                        self.state.code = Some(code);
+                        self.save();
+                        t.lock_saved
+                    }
+                    None => t.lock_new,
+                }.to_owned());
+            }
+            Command::RemoveCode { fields } => {
+                if self.code_is_right(field(&fields, "current")) {
+                    self.state.code = None;
+                    self.state.notice = Some(self.state.texts.lock_removed.to_owned());
+                    self.save();
+                }
+            }
+
             Command::LookForUpdate => updates::look(self.app.clone(), self.outbox.clone(), true),
             Command::Update => {
                 let busy = matches!(self.state.update, Some(NewVersion { step: Step::Downloading(_), .. }));
@@ -611,29 +912,74 @@ impl Actor {
             }
 
             Command::Ask { fields } => {
-                let question = field(&fields, "question").to_owned();
-                if question.is_empty() || self.state.chat.answering {
+                let include = self.state.chat.include;
+                self.question(field(&fields, "question").to_owned(), include);
+            }
+            Command::AskFor { question } => {
+                self.state.settings.assistant_open = true;
+                self.show(Screen::Panes);
+                if self.state.settings.provider.site().is_none() {
+                    self.question(question, Include::Nothing);
+                } else if let Some(url) = self.state.settings.provider.ask(&question) {
+                    self.views.ask_site(url);
+                } else if self.clipboard().is_some_and(|c| c.set_text(question).is_ok()) {
+                    self.done(Done::CopiedForChat);
+                }
+            }
+            Command::Quick { quick } => {
+                let include = if self.state.chat.include == Include::AllPanes { Include::AllPanes } else { Include::Page };
+                self.question(quick.question(self.state.texts).to_owned(), include);
+            }
+            Command::Include { include } => self.state.chat.include = include,
+            Command::StopAnswer => self.stop_answer(),
+            Command::Again => {
+                let chat = &mut self.state.chat;
+                if chat.answering || !matches!(chat.lines.last(), Some(Line::Answer { .. })) {
                     return;
                 }
-                self.turn += 1;
-                let (outbox, turn) = (self.outbox.clone(), self.turn);
-                let reading = self.state.chat.include_page && self.read_page(move |text| drop(outbox.send(Message::PageText { turn, text })));
-                if reading {
-                    self.state.chat.answering = true;
-                    self.asking = Some((turn, question));
-                } else {
-                    self.ask(question, None);
+                chat.lines.pop();
+                if let Some(Line::Question { text, page }) = chat.lines.pop() {
+                    self.turn += 1;
+                    self.ask(text, page);
                 }
             }
-            Command::CopyPage => {
-                let outbox = self.outbox.clone();
-                self.read_page(move |text| drop(outbox.send(Message::PageCopy(text))));
+            Command::CopyAnswer { line } => {
+                if let Some(Line::Answer { text, .. }) = self.state.chat.lines.get(line).cloned()
+                    && self.clipboard().is_some_and(|c| c.set_text(text).is_ok())
+                {
+                    self.done(Done::Copied(line));
+                }
             }
-            Command::IncludePage { on } => self.state.chat.include_page = on,
-            Command::StopAnswer => self.stop_answer(),
+            Command::InsertAnswer { line } => {
+                let Some(Line::Answer { text, .. }) = self.state.chat.lines.get(line).cloned() else { return };
+                let view = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id)).cloned();
+                self.insert(view, assistant::plain(&text), Done::Inserted(line));
+            }
+            Command::SetModel { fields } => {
+                field(&fields, "model").clone_into(&mut self.state.settings.model);
+                self.save_soon();
+            }
             Command::NewChat => {
                 self.stop_answer();
                 self.state.chat.lines.clear();
+                self.state.chat.listing = false;
+            }
+            Command::ToggleChats => self.state.chat.listing = !self.state.chat.listing,
+            Command::OpenChat { id } => {
+                self.stop_answer();
+                let chat = &mut self.state.chat;
+                if let Some(kept) = chat.kept.iter().find(|k| k.id == id) {
+                    (chat.id, chat.lines, chat.listing) = (id, kept.lines.clone(), false);
+                }
+            }
+            Command::ForgetChat { id } => {
+                let chat = &mut self.state.chat;
+                chat.kept.retain(|k| k.id != id);
+                if chat.id == id {
+                    self.stop_answer();
+                    self.state.chat.lines.clear();
+                }
+                self.keep_chats();
             }
         }
     }
@@ -643,9 +989,11 @@ impl Actor {
         match message {
             SiteMessage::Notify(request) => {
                 let in_front = self.window.is_focused().unwrap_or(false);
+                let silent = self.state.silent();
                 let label = if account.is_browser() { account.name.clone() } else { format!("{}, {}", self.state.site_name(&account), account.name) };
-                if let Some(alert) = self.state.alerts.add(request, &account, tab, now(), &self.state.settings) {
-                    desktop::notify(&self.app, alert, &label, self.outbox.clone());
+                let hidden = self.state.locked.then_some(self.state.texts.new_message);
+                if let Some(alert) = self.state.alerts.add(request, &account, tab, now(), silent) {
+                    desktop::notify(&self.app, alert, hidden, &label, self.outbox.clone());
                     if !in_front {
                         let _ = self.window.request_user_attention(Some(UserAttentionType::Informational));
                     }
@@ -663,10 +1011,20 @@ impl Actor {
                 }
             }
             SiteMessage::Icon { url } => {
-                if account.site_id.is_none() && !account.is_browser() && address::is_web(&url) {
-                    fetch_icon(account.id, url, self.outbox.clone());
+                if !address::is_web(&url) {
+                    return;
+                }
+                let outbox = self.outbox.clone();
+                if account.is_browser() {
+                    let host = self.views.get(tab).and_then(|v| v.url().ok()).map(|u| address::host(u.as_str())).unwrap_or_default();
+                    if self.state.settings.keep_history && pictures::wants_icon(&self.folder, &host) {
+                        fetch(url, move |_, bytes| Message::PageIcon { host, bytes }, outbox);
+                    }
+                } else if account.site_id.is_none() {
+                    fetch(url, move |kind, bytes| Message::Icon { account: account.id, icon: format!("data:{kind};base64,{}", STANDARD.encode(bytes)) }, outbox);
                 }
             }
+            SiteMessage::Touch => self.touched = now(),
             SiteMessage::Focus => {
                 if let Some(pane) = self.state.workspace.pane_of(tab) {
                     self.state.workspace.focused = pane;
@@ -706,10 +1064,42 @@ impl Actor {
     fn pressed(&mut self, name: &str, from: Option<&str>) {
         let focused = self.state.workspace.focused_tab().map(|t| t.id.clone());
         match name {
-            "escape" => self.show(Screen::Panes),
+            "escape" if self.state.typing.is_some() => self.state.typing = None,
+            "escape" if self.state.find.is_some() => self.stop_finding(),
+            "escape" => {
+                self.show(Screen::Panes);
+                self.focus_front();
+            }
             "newTab" => self.new_tab(BROWSER, ""),
             "goTo" => self.show(Screen::GoTo(String::new())),
-            "settings" => self.show(Screen::Settings),
+            "settings" => self.show(Screen::Settings(Section::General)),
+            "history" => self.show(Screen::Library(Shelf::History, String::new())),
+            "downloads" => self.show(Screen::Library(Shelf::Downloads, String::new())),
+            "reopen" => self.obey(Command::Reopen),
+            "lock" => self.lock(),
+            "address" => {
+                self.show(Screen::Panes);
+                let _ = self.interface.set_focus();
+                self.then = Some("document.querySelector('.pane.focused .address input, .pane:only-of-type .address input')?.focus()");
+            }
+            "find" => {
+                if let Some(tab) = from.map(str::to_owned).or(focused).filter(|t| self.views.get(t).is_some()) {
+                    self.show(Screen::Panes);
+                    self.state.find = Some(Find { tab, ..Default::default() });
+                    let _ = self.interface.set_focus();
+                }
+            }
+            "zoomIn" | "zoomOut" | "zoomReset" | "favourite" | "translate" => {
+                if let Some(tab) = from.map(str::to_owned).or(focused) {
+                    self.obey(match name {
+                        "zoomIn" => Command::Zoom { tab, step: 1 },
+                        "zoomOut" => Command::Zoom { tab, step: -1 },
+                        "zoomReset" => Command::Zoom { tab, step: 0 },
+                        "favourite" => Command::Favourite { tab },
+                        _ => Command::Translate { tab },
+                    });
+                }
+            }
             "mini" => {
                 if let Some(tab) = from.map(str::to_owned).or(focused) {
                     self.obey(Command::Mini { tab });
@@ -719,7 +1109,9 @@ impl Actor {
             "toggleNames" => self.obey(Command::ToggleNames),
             "closeTab" if self.state.screen != Screen::Panes => self.show(Screen::Panes),
             "closeTab" => {
-                if let Some(tab) = from.map(str::to_owned).or(focused) {
+                // A pinned tab is only closed from its menu.
+                let tab = from.map(str::to_owned).or(focused).filter(|id| self.state.workspace.tab(id).is_some_and(|t| !t.pinned));
+                if let Some(tab) = tab {
                     self.obey(Command::CloseTab { tab });
                 }
             }
@@ -729,7 +1121,7 @@ impl Actor {
                 }
             }
             "nextTab" | "previousTab" => {
-                let tabs = &self.state.workspace.tabs;
+                let tabs: Vec<&Tab> = self.state.workspace.strip().collect();
                 if let Some(count) = Some(tabs.len()).filter(|n| *n > 0) {
                     let at = focused.and_then(|id| tabs.iter().position(|t| t.id == id)).unwrap_or(0);
                     let next = if name == "nextTab" { at + 1 } else { at + count - 1 } % count;
@@ -741,8 +1133,14 @@ impl Actor {
                 let number = |prefix: &str| name.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=9).contains(n));
                 if let Some(count) = number("panes") {
                     self.obey(Command::Panes { count });
-                } else if let Some(id) = number("tab").and_then(|n| self.state.workspace.tabs.get(n - 1)).map(|t| t.id.clone()) {
+                } else if let Some(id) = number("tab").and_then(|n| self.state.workspace.strip().nth(n - 1)).map(|t| t.id.clone()) {
                     self.open_tab(&id);
+                } else if let Some(n) = number("space") {
+                    let spaces = &self.state.workspace.spaces;
+                    let space = if n == 1 { None } else { spaces.get(n - 2).map(|s| s.id.clone()) };
+                    if n == 1 || space.is_some() {
+                        self.obey(Command::Enter { space });
+                    }
                 }
             }
         }
@@ -755,6 +1153,28 @@ impl Actor {
             "raise" => self.raise(),
             "quit" => self.leave(),
             "quiet-all" => self.obey(Command::ToggleQuiet),
+            _ if self.state.locked => {}
+            "pin" => {
+                self.state.workspace.pin(&tab);
+                self.save_soon();
+            }
+            "reopen" => self.obey(Command::Reopen),
+            "open-with" => {
+                if let Some(url) = self.state.workspace.tab(&tab).map(|t| t.url.clone()).filter(|u| address::is_web(u)) {
+                    self.new_tab(&account, &url);
+                }
+            }
+            "enter" => self.obey(Command::Enter { space: (account != "-").then_some(account) }),
+            "new-space" => self.obey(Command::NewSpace),
+            "edit-space" => {
+                if let Some(picked) = self.state.workspace.spaces.iter().find(|s| s.id == account).map(|s| s.accounts.clone()) {
+                    self.show(Screen::Space { id: Some(account), picked });
+                }
+            }
+            "remove-space" => {
+                self.state.workspace.remove_space(&account);
+                self.show(Screen::Panes);
+            }
             "new-tab" => self.obey(Command::NewTab { account }),
             "edit" => self.show(Screen::Edit(account)),
             "remove" => self.show(Screen::Remove(account)),
@@ -796,9 +1216,15 @@ impl Actor {
             Change::KeepHistory(value) => {
                 settings.keep_history = value;
                 if !value {
-                    self.state.library.history.clear();
+                    self.clear_history();
+                    self.state.chat.kept.clear();
+                    self.keep_chats();
                 }
             }
+            Change::QuietHours(value) => settings.quiet_hours = value,
+            Change::Tint(value) => settings.tint = value,
+            Change::Backdrop(value) => settings.backdrop = value,
+            Change::LockAfter(value) => settings.lock_after = value,
             Change::DoNotDisturb(value) => settings.do_not_disturb = value,
             Change::BlockAds(value) => settings.block_ads = value,
             Change::LookForUpdates(value) => settings.look_for_updates = value,
@@ -882,6 +1308,7 @@ impl Actor {
                 // Nothing at all is not an answer either.
                 *problem = end.or_else(|| text.trim().is_empty().then_some(Problem::Offline));
                 self.state.chat.answering = false;
+                self.keep_chat();
             }
         }
     }
@@ -899,8 +1326,7 @@ impl Actor {
     }
 
     fn save_account(&mut self, account: Option<String>, picked: Option<Picked>, fields: &Fields) {
-        let color = field(fields, "color");
-        let color = catalog::COLORS.iter().find(|c| **c == color).unwrap_or(&catalog::COLORS[0]).to_string();
+        let color = color(fields);
         let name: String = field(fields, "name").chars().take(60).collect();
         if let Some(account) = account.and_then(|id| self.state.workspace.account_mut(&id)) {
             account.color = color;
@@ -917,13 +1343,17 @@ impl Actor {
         self.state.workspace.accounts.push(Account {
             id: id.clone(), site_id: site.map(|s| s.id.clone()), url: url.clone(), name, color, icon: None, muted: false, quiet: false,
         });
+        // A new account belongs where it was added.
+        let here = self.state.workspace.space.clone();
+        if let Some(space) = self.state.workspace.spaces.iter_mut().find(|s| Some(&s.id) == here.as_ref()) {
+            space.accounts.push(id.clone());
+        }
         self.new_tab(&id, &url);
     }
 
     fn new_tab(&mut self, account: &str, url: &str) {
         if self.state.workspace.account(account).is_some() {
-            let tab = Tab { id: Uuid::new_v4().simple().to_string(), account_id: account.into(), url: url.into(), title: String::new() };
-            self.state.workspace.add_tab(tab, true);
+            self.state.workspace.add_tab(Tab::new(Uuid::new_v4().simple().to_string(), account, url), true);
             self.show(Screen::Panes);
         }
     }
@@ -950,6 +1380,12 @@ impl Actor {
         }
     }
 
+    /// What had the keyboard may be gone or hidden, and the shortcuts with it.
+    fn focus_front(&self) {
+        let view = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id));
+        let _ = view.unwrap_or(&self.interface).set_focus();
+    }
+
     fn open_alert(&mut self, tab: &str, page_id: u32) {
         if self.state.workspace.tab(tab).is_none() {
             return;
@@ -962,13 +1398,14 @@ impl Actor {
         if self.state.screen == Screen::Alerts && screen != Screen::Alerts {
             self.state.alerts.read_all();
         }
-        let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_) | Screen::Group { .. })
+        let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_) | Screen::Group { .. } | Screen::Space { .. } | Screen::Library(Shelf::History, _))
             || screen == Screen::Panes && self.state.workspace.focused_tab().is_some_and(|t| t.url.is_empty());
         self.state.notice = None;
-        if screen == Screen::Settings {
+        if matches!(screen, Screen::Settings(_)) {
             self.list_models();
         }
         self.state.screen = screen;
+        (self.state.typing, self.state.find) = (None, None);
         if typing {
             let _ = self.interface.set_focus();
         }
@@ -981,11 +1418,225 @@ impl Actor {
         let _ = self.window.set_focus();
     }
 
-    /// Reads the text of the page in front. Returns false when there is none.
-    fn read_page(&self, then: impl Fn(String) + Send + 'static) -> bool {
-        let Some(view) = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id)) else { return false };
-        let script = format!("(document.body?.innerText ?? '').slice(0, {})", assistant::PAGE_LIMIT);
-        view.eval_with_callback(script, move |json| then(serde_json::from_str(&json).unwrap_or_default())).is_ok()
+    /// Asks the assistant, with the pages that go with the question.
+    fn question(&mut self, question: String, include: Include) {
+        if question.is_empty() || self.state.chat.answering {
+            return;
+        }
+        self.state.chat.listing = false;
+        self.turn += 1;
+        let ws = &self.state.workspace;
+        let tabs: Vec<&Tab> = match include {
+            Include::Nothing => Vec::new(),
+            Include::Page => ws.focused_tab().into_iter().collect(),
+            Include::AllPanes => ws.panes.iter().flatten().filter_map(|id| ws.tab(id)).collect(),
+        };
+        let script = assistant::read_script();
+        let mut pages = Vec::new();
+        for tab in tabs {
+            let (outbox, turn, pane) = (self.outbox.clone(), self.turn, pages.len());
+            let read = self.views.get(&tab.id).is_some_and(|view| {
+                view.eval_with_callback(script.clone(), move |json| {
+                    let _ = outbox.send(Message::PageText { turn, pane, text: serde_json::from_str(&json).unwrap_or_default() });
+                }).is_ok()
+            });
+            if read {
+                pages.push((address::bare_title(&tab.title).to_owned(), tab.url.clone(), None));
+            }
+        }
+        let site = self.state.settings.provider.site().is_some();
+        let alone = pages.is_empty();
+        self.state.chat.answering = !site;
+        self.asking = Some(Asking { turn: self.turn, question, site, pages });
+        if alone {
+            self.pages_read();
+        }
+    }
+
+    /// Every page has given its text.
+    fn pages_read(&mut self) {
+        let Some(Asking { question, site, pages, .. }) = self.asking.take() else { return };
+        let t = self.state.texts;
+        let pages: Vec<String> = pages.into_iter().map(|(title, url, text)| {
+            let text = text.unwrap_or_default();
+            match text.strip_prefix(assistant::SELECTED) {
+                Some(selected) => format!("{}\n{url}\n\n{selected}", fill(t.selection_in, "title", title)),
+                None => format!("{title}\n{url}\n\n{text}"),
+            }
+        }).collect();
+        let page = (!pages.is_empty()).then(|| pages.join("\n\n---\n\n"));
+        if site {
+            let text = page.map_or_else(|| question.clone(), |page| format!("{question}\n\n{page}"));
+            self.insert(self.views.assistant().cloned(), text, Done::PutInChat);
+        } else {
+            self.ask(question, page);
+        }
+    }
+
+    /// Puts a text in the field the user is writing in, or else in the clipboard.
+    fn insert(&self, view: Option<Webview>, text: String, what: Done) {
+        let outbox = self.outbox.clone();
+        let script = format!("{}({})", INSERT.trim(), serde_json::to_string(&text).expect("text is plain data"));
+        let failed = Message::Inserted { what, text: text.clone(), good: false };
+        let asked = view.is_some_and(|view| {
+            view.eval_with_callback(script, move |good| drop(outbox.send(Message::Inserted { what, text: text.clone(), good: good == "true" }))).is_ok()
+        });
+        if !asked {
+            let _ = self.outbox.send(failed);
+        }
+    }
+
+    fn done(&mut self, what: Done) {
+        self.state.chat.done = Some(what);
+        let outbox = self.outbox.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            let _ = outbox.send(Message::DoneSeen);
+        });
+    }
+
+    /// Keeps the conversation, at the top of the list.
+    fn keep_chat(&mut self) {
+        let chat = &mut self.state.chat;
+        if !self.state.settings.keep_history || chat.lines.is_empty() {
+            return;
+        }
+        if chat.lines.len() <= 2 || !chat.kept.iter().any(|k| k.id == chat.id) {
+            chat.id = chat.kept.iter().map(|k| k.id + 1).max().unwrap_or_default().max(now());
+        }
+        chat.kept.retain(|k| k.id != chat.id);
+        chat.kept.insert(0, Kept { id: chat.id, lines: chat.lines.clone() });
+        chat.kept.truncate(CHAT_LIMIT);
+        self.keep_chats();
+    }
+
+    fn keep_chats(&self) {
+        if let Ok(bytes) = serde_json::to_vec(&self.state.chat.kept) {
+            self.sessions.write_private(CHATS, &bytes);
+        }
+    }
+
+    /// Translates a page, or shows it again as it was.
+    fn translate(&mut self, tab: &str) {
+        if self.state.translations.get(tab).is_some_and(|p| !p.failed) {
+            self.forget_translation(tab);
+            return self.run_in(tab, "window.__multabsTranslation?.undo()");
+        }
+        let Some(url) = self.state.workspace.tab(tab).map(|t| t.url.clone()) else { return };
+        if !can_answer(self.state.settings.provider, self.state.key_saved) {
+            if let Some(page) = address::translated(&url, self.state.texts.code) {
+                self.new_tab(BROWSER, page.as_str());
+            }
+            return;
+        }
+        self.turn += 1;
+        let (outbox, turn, name) = (self.outbox.clone(), self.turn, tab.to_owned());
+        let Some(view) = self.views.get(tab) else { return };
+        let asked = view.eval_with_callback(translate::COLLECT, move |json| {
+            let _ = outbox.send(Message::PageTexts { tab: name.clone(), turn, texts: serde_json::from_str(&json).unwrap_or_default() });
+        });
+        if asked.is_ok() {
+            self.state.translations.insert(tab.to_owned(), Progress { turn, done: 0, total: 0, failed: false });
+        }
+    }
+
+    fn forget_translation(&mut self, tab: &str) {
+        self.state.translations.remove(tab);
+        if let Some(work) = self.translating.remove(tab) {
+            work.abort();
+        }
+    }
+
+    /// Looks for the text in the page. `again` starts from the top.
+    fn find(&self, back: bool, again: bool) {
+        let Some(find) = &self.state.find else { return };
+        let Some(view) = self.views.get(&find.tab) else { return };
+        let text = serde_json::to_string(&find.text).expect("text is plain data");
+        let script = format!("(() => {{ if ({again}) getSelection().removeAllRanges(); return !!{text} && window.find({text}, false, {back}, true) }})()");
+        let (outbox, tab) = (self.outbox.clone(), find.tab.clone());
+        let _ = view.eval_with_callback(script, move |found| drop(outbox.send(Message::Searched { tab: tab.clone(), found: found == "true" })));
+    }
+
+    fn stop_finding(&mut self) {
+        if let Some(view) = self.state.find.take().and_then(|find| self.views.get(&find.tab)) {
+            let _ = view.set_focus();
+        }
+    }
+
+    /// The history, and the icons that tell which sites were visited.
+    fn clear_history(&mut self) {
+        self.state.library.history.clear();
+        let keep: Vec<&str> = self.state.library.favourites.iter().map(|p| p.url.as_str()).collect();
+        pictures::forget_icons(&self.folder, &mut self.state.icons, &keep);
+    }
+
+    fn lock_at(&self) -> Option<Instant> {
+        let after = u64::from(self.state.settings.lock_after) * 60;
+        let on = self.state.code.is_some() && !self.state.locked && after > 0;
+        // The clock keeps running while the computer sleeps, unlike an `Instant`.
+        on.then(|| Instant::now() + Duration::from_secs((self.touched + after).saturating_sub(now())))
+    }
+
+    fn lock(&mut self) {
+        if self.state.code.is_none() {
+            return self.show(Screen::Settings(Section::Security));
+        }
+        if self.state.fullscreen.take().is_some() {
+            let _ = self.window.set_fullscreen(false);
+        }
+        self.show(Screen::Panes);
+        (self.state.locked, self.state.refused, self.state.forgot) = (true, None, false);
+        self.views.cover(true);
+        // What is typed must not go on reaching the page that was in front.
+        let _ = self.interface.set_focus();
+    }
+
+    fn unlock(&mut self, typed: &str) {
+        let t = self.state.texts;
+        let Some(code) = &mut self.state.code else { return };
+        match code.check(typed, now()) {
+            Answer::Right => {
+                (self.state.locked, self.state.refused) = (false, None);
+                self.views.cover(false);
+                self.focus_front();
+                if let Some((tab, page_id)) = self.waiting.take() {
+                    self.open_alert(&tab, page_id);
+                }
+            }
+            Answer::Wrong => self.state.refused = Some(t.wrong_code),
+            Answer::Wait => self.state.refused = Some(t.too_many),
+        }
+        // Before anything else, or closing the app would give new tries.
+        self.save();
+    }
+
+    /// To change the code or turn the lock off.
+    fn code_is_right(&mut self, typed: &str) -> bool {
+        let t = self.state.texts;
+        let refused = match self.state.code.as_mut().map(|code| code.check(typed, now())) {
+            None | Some(Answer::Right) => return true,
+            Some(Answer::Wrong) => t.wrong_code,
+            Some(Answer::Wait) => t.too_many,
+        };
+        self.state.notice = Some(refused.to_owned());
+        self.save();
+        false
+    }
+
+    /// Downloads the new versions of the extensions, for the next start.
+    fn refresh_extensions(&self) {
+        let (list, folder) = (self.state.extensions.clone(), self.folder.clone());
+        if list.is_empty() || !self.state.settings.look_for_updates {
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            for extension in list {
+                if extensions::outdated(&extension).await {
+                    let new = extensions::download(folder.clone(), extension.id.clone(), true).await;
+                    note!("{}: new version downloaded: {}", extension.name, new.is_some());
+                }
+            }
+        });
     }
 
     /// Kept open: on Linux the text is gone as soon as the clipboard is closed.
@@ -1031,12 +1682,15 @@ impl Actor {
         if maximized || self.state.fullscreen.is_some() {
             bounds = store::load(&self.folder).bounds.map_or(bounds, |b| Bounds { maximized, ..b });
         }
-        let saved = Saved { workspace: self.state.workspace.clone(), settings: self.state.settings.clone(), library: self.state.library.clone(), bounds: Some(bounds) };
+        let saved = Saved {
+            workspace: self.state.workspace.clone(), settings: self.state.settings.clone(), library: self.state.library.clone(), bounds: Some(bounds),
+            code: self.state.code.clone(),
+        };
         let _ = store::save(&self.folder, &saved);
     }
 
     fn draw(&mut self) {
-        let unread = ui::unread_total(&self.state);
+        let unread = ui::unread_total(&self.state.workspace.tabs);
         if unread != self.badge {
             self.badge = unread;
             desktop::badge(&self.window, unread);
@@ -1074,16 +1728,26 @@ fn theme(theme: Theme) -> Option<tauri::Theme> {
     }
 }
 
-fn fetch_icon(account: String, url: String, outbox: Outbox) {
+/// Downloads the icon of a site.
+fn fetch(url: String, then: impl FnOnce(String, Vec<u8>) -> Message + Send + 'static, outbox: Outbox) {
     tauri::async_runtime::spawn(async move {
         let response = reqwest::Client::new().get(url).timeout(Duration::from_secs(10)).send().await.ok()?.error_for_status().ok()?;
         let kind = response.headers().get("content-type")?.to_str().ok()?.split(';').next()?.trim().to_owned();
         let bytes = response.bytes().await.ok().filter(|b| !b.is_empty() && b.len() < ICON_LIMIT)?;
         // The type goes into the interface's HTML, so only known ones pass.
         if ["image/png", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml", "image/jpeg", "image/webp", "image/gif"].contains(&kind.as_str()) {
-            let icon = format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-            let _ = outbox.send(Message::Icon { account, icon });
+            let _ = outbox.send(then(kind, bytes.to_vec()));
         }
         Some(())
     });
+}
+
+/// Seconds the local time is ahead of the universal one.
+fn offset() -> i64 {
+    chrono::Local::now().offset().local_minus_utc().into()
+}
+
+fn color(fields: &Fields) -> String {
+    let color = field(fields, "color");
+    (*catalog::COLORS.iter().find(|c| **c == color).unwrap_or(&catalog::COLORS[0])).to_owned()
 }

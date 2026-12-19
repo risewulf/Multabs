@@ -8,7 +8,7 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: multabs: http://multabs.localhost; font-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

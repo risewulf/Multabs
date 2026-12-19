@@ -2,12 +2,14 @@
 
 use crate::{Outbox, actor::Message, state::State};
 use multabs_core::alerts::Alert;
-use tauri::{AppHandle, Window, image::Image, menu::{Menu, MenuItem, PredefinedMenuItem}, tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent}};
+use tauri::{AppHandle, Window, image::Image, menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu}, tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent}};
 
 /// Shows a notification. A click brings the message back with the tab and the page's own number.
-pub fn notify(app: &AppHandle, alert: &Alert, account: &str, outbox: Outbox) {
+/// While the app is locked, `hidden` is shown in place of what it says.
+pub fn notify(app: &AppHandle, alert: &Alert, hidden: Option<&str>, account: &str, outbox: Outbox) {
     let clicked = Message::AlertClicked { tab: alert.tab_id.clone(), page_id: alert.page_id };
-    let (title, body, account) = (alert.title.clone(), alert.body.clone(), account.to_owned());
+    let (title, body) = hidden.map_or_else(|| (alert.title.clone(), alert.body.clone()), |text| (text.to_owned(), String::new()));
+    let account = account.to_owned();
     let name = app.config().identifier.clone();
     std::thread::spawn(move || show(&name, &title, &body, &account, move || drop(outbox.send(clicked.clone()))));
 }
@@ -61,7 +63,7 @@ pub fn tray(app: &AppHandle, outbox: Outbox, state: &State) -> tauri::Result<Tra
 
 pub fn tray_menu(app: &AppHandle, state: &State) -> tauri::Result<Menu<tauri::Wry>> {
     let t = state.texts;
-    let quiet = tauri::menu::CheckMenuItem::with_id(app, "quiet-all", t.do_not_disturb, true, state.settings.do_not_disturb, None::<&str>)?;
+    let quiet = CheckMenuItem::with_id(app, "quiet-all", t.do_not_disturb, true, state.settings.do_not_disturb, None::<&str>)?;
     Menu::with_items(app, &[
         &MenuItem::with_id(app, "raise", t.show_window, true, None::<&str>)?,
         &quiet,
@@ -83,10 +85,20 @@ pub fn account_menu(app: &AppHandle, window: &Window, state: &State, account: &s
     }
     menu.append(&item("edit", t.edit_account)?)?;
     if let Some(tab) = tab {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
         let there = state.mini.as_deref() == Some(tab);
+        let pinned = state.workspace.tab(tab).is_some_and(|t| t.pinned);
         menu.append(&item("mini", if there { t.mini_back } else { t.mini })?)?;
+        menu.append(&item("pin", if pinned { t.unpin } else { t.pin })?)?;
+        let others = Submenu::new(app, t.open_with, state.workspace.accounts.len() > 1)?;
+        for other in state.workspace.accounts.iter().filter(|a| a.id != account.id) {
+            let name = if other.is_browser() { other.name.clone() } else { format!("{}, {}", other.name, state.site_name(other)) };
+            others.append(&MenuItem::with_id(app, format!("open-with {} {tab}", other.id), name.replace('&', "&&"), true, None::<&str>)?)?;
+        }
+        menu.append(&others)?;
         menu.append(&PredefinedMenuItem::separator(app)?)?;
         menu.append(&item("close", t.close_tab)?)?;
+        menu.append(&MenuItem::with_id(app, "reopen", t.reopen, !state.workspace.closed.is_empty(), None::<&str>)?)?;
     }
     if !account.is_browser() {
         menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -99,6 +111,23 @@ pub fn group_menu(app: &AppHandle, window: &Window, state: &State, group: &str) 
     let t = state.texts;
     let item = |action: &str, text: &str| MenuItem::with_id(app, format!("{action} {group}"), text, true, None::<&str>);
     window.popup_menu(&Menu::with_items(app, &[&item("edit-group", t.edit_group)?, &item("remove-group", t.remove_group)?])?)
+}
+
+/// The menu of a space, or with `None` the list of them all, for the narrow sidebar.
+pub fn space_menu(app: &AppHandle, window: &Window, state: &State, space: Option<&str>) -> tauri::Result<()> {
+    let (t, ws) = (state.texts, &state.workspace);
+    if let Some(space) = space {
+        let item = |action: &str, text: &str| MenuItem::with_id(app, format!("{action} {space}"), text, true, None::<&str>);
+        return window.popup_menu(&Menu::with_items(app, &[&item("edit-space", t.edit_space)?, &item("remove-space", t.remove_space)?])?);
+    }
+    let menu = Menu::new(app)?;
+    menu.append(&CheckMenuItem::with_id(app, "enter -", t.everything, true, ws.space.is_none(), None::<&str>)?)?;
+    for space in &ws.spaces {
+        menu.append(&CheckMenuItem::with_id(app, format!("enter {}", space.id), space.name.replace('&', "&&"), true, ws.space.as_ref() == Some(&space.id), None::<&str>)?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "new-space", t.new_space, true, None::<&str>)?)?;
+    window.popup_menu(&menu)
 }
 
 /// The number of unread messages on the taskbar or the Dock.

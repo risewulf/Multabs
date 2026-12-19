@@ -1,4 +1,4 @@
-use crate::address::Engine;
+use crate::{address::Engine, catalog::COLORS};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,10 +55,33 @@ impl Provider {
         }
     }
 
+    /// The website with a question already written, for those that accept one in their address.
+    pub fn ask(self, question: &str) -> Option<url::Url> {
+        let base = match self {
+            Self::ClaudeSite => "https://claude.ai/new",
+            Self::ChatGptSite => "https://chatgpt.com/",
+            Self::LeChatSite => "https://chat.mistral.ai/chat",
+            _ => return None,
+        };
+        url::Url::parse_with_params(base, [("q", question)]).ok()
+    }
+
     pub fn needs_key(self) -> bool {
         matches!(self, Self::Claude | Self::OpenAi | Self::Mistral)
     }
 }
+
+/// What is behind the interface: a flat colour, one of our drawings, or the user's own picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop { #[default] None, Dunes, Waves, Night, Leaves, Own }
+
+/// "#4C8DFF". It goes into the interface's styles, so nothing else passes.
+fn is_color(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+const DAY: u16 = 24 * 60;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -70,6 +93,16 @@ pub struct Settings {
     pub sidebar_open: bool,
     pub engine: Engine,
     pub do_not_disturb: bool,
+    /// The same, every day between two times, in minutes since midnight.
+    pub quiet_hours: bool,
+    pub quiet_from: u16,
+    pub quiet_to: u16,
+    pub accent: String,
+    /// Colours the whole window, not only the buttons.
+    pub tint: bool,
+    pub backdrop: Backdrop,
+    /// Minutes without a touch before the app asks for its code. 0 asks only when it opens.
+    pub lock_after: u32,
     /// Keep running in the notification area when the window is closed.
     pub background: bool,
     pub keep_history: bool,
@@ -86,9 +119,46 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System, language: Language::System, sleep_after: 0, sidebar_open: true, engine: Engine::Google,
-            do_not_disturb: false, background: false, keep_history: true, look_for_updates: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
+            do_not_disturb: false, quiet_hours: false, quiet_from: 23 * 60, quiet_to: 8 * 60, accent: COLORS[0].into(), tint: false,
+            backdrop: Backdrop::None, lock_after: 15, background: false, keep_history: true, look_for_updates: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
         }
     }
+}
+
+impl Settings {
+    /// Whether notifications stay in the list at this minute of the day.
+    pub fn silent(&self, minute: u16) -> bool {
+        let (from, to) = (self.quiet_from, self.quiet_to);
+        let inside = if from <= to { (from..to).contains(&minute) } else { minute >= from || minute < to };
+        self.do_not_disturb || self.quiet_hours && inside
+    }
+
+    /// Repairs what was read from a file.
+    pub fn repaired(mut self) -> Self {
+        if !is_color(&self.accent) {
+            self.accent = COLORS[0].into();
+        }
+        (self.quiet_from, self.quiet_to) = (self.quiet_from % DAY, self.quiet_to % DAY);
+        self.ads_allowed.retain(|h| !h.is_empty() && h.len() < 254);
+        self
+    }
+
+    pub fn set_accent(&mut self, color: &str) {
+        if is_color(color) {
+            self.accent = color.to_uppercase();
+        }
+    }
+}
+
+/// "23:05" as minutes since midnight.
+pub fn minutes(time: &str) -> Option<u16> {
+    let (hours, minutes) = time.split_once(':')?;
+    let (hours, minutes): (u16, u16) = (hours.parse().ok()?, minutes.get(..2)?.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+pub fn clock(minutes: u16) -> String {
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
 
 #[cfg(test)]
@@ -100,6 +170,31 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"theme":"dark","language":"fr","sleepAfter":15,"sidebarOpen":false}"#).unwrap();
         assert_eq!((old.theme, old.language, old.sleep_after, old.sidebar_open), (Theme::Dark, Language::Fr, 15, false));
         assert_eq!((old.engine, old.keep_history, old.provider), (Engine::Google, true, Provider::ClaudeSite));
+    }
+
+    #[test]
+    fn quiet_hours_go_past_midnight() {
+        let mut settings = Settings { quiet_hours: true, ..Default::default() };
+        let at = |s: &Settings, time: &str| s.silent(minutes(time).unwrap());
+        assert_eq!(["22:59", "23:00", "03:00", "07:59", "08:00", "12:00"].map(|t| at(&settings, t)), [false, true, true, true, false, false]);
+        (settings.quiet_from, settings.quiet_to) = (minutes("09:30").unwrap(), minutes("12:00").unwrap());
+        assert_eq!(["09:29", "09:30", "11:59", "12:00", "23:30"].map(|t| at(&settings, t)), [false, true, true, false, false]);
+        settings.quiet_to = settings.quiet_from;
+        assert!(!at(&settings, "09:30"));
+        settings.quiet_hours = false;
+        settings.do_not_disturb = true;
+        assert!(at(&settings, "15:00"));
+        assert_eq!((minutes("24:00"), minutes("7"), minutes("07:5"), clock(485)), (None, None, None, "08:05".to_owned()));
+    }
+
+    #[test]
+    fn only_colours_reach_the_interface() {
+        let odd: Settings = serde_json::from_str(r##"{"accent":"red;background:url(//x)","quietFrom":9999,"adsAllowed":[""]}"##).unwrap();
+        let mut settings = odd.repaired();
+        assert_eq!((settings.accent.as_str(), settings.quiet_from, settings.ads_allowed.len()), (COLORS[0], 9999 % DAY, 0));
+        settings.set_accent("#12abEF");
+        settings.set_accent("#12é45");
+        assert_eq!(settings.accent, "#12ABEF");
     }
 
     #[test]

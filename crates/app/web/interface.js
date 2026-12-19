@@ -69,6 +69,11 @@ addEventListener('input', (event) => {
   const form = event.target.closest('[data-on-input]')
   if (form) send({ ...parse(form, 'onInput'), fields: fields(form) })
 })
+// Choices that count as soon as they are made: a time, a colour, a model.
+addEventListener('change', (event) => {
+  const form = event.target.closest('[data-on-change]')
+  if (form) send({ ...parse(form, 'onChange'), fields: fields(form) })
+})
 addEventListener('contextmenu', (event) => {
   if (event.target.closest('input, textarea, .answer')) return
   event.preventDefault()
@@ -83,13 +88,27 @@ addEventListener('auxclick', (event) => {
 // Address fields select their text, and give up on Escape or when left.
 addEventListener('focusin', (event) => event.target.matches('.address input') && event.target.select())
 addEventListener('focusout', (event) => {
-  if (event.target.matches('.address input')) event.target.value = event.target.getAttribute('value') ?? ''
+  if (!event.target.matches('.address input') || event.target.name === 'text') return
+  // The arrows go from the address to the list under it, and back.
+  if (event.relatedTarget?.closest('.suggestions')) return
+  event.target.value = event.target.getAttribute('value') ?? ''
+  send({ do: 'stopSuggesting' })
 })
+// A click on a suggestion must not first take the focus from the address, which would close the list.
+addEventListener('mousedown', (event) => event.target.closest('.suggestions') && event.preventDefault())
+
+// Someone is there: the lock waits.
+let told = Date.now()
+for (const type of ['pointermove', 'keydown', 'wheel']) addEventListener(type, () => {
+  if (Date.now() - told < 20000) return
+  told = Date.now()
+  send({ do: 'touch' })
+}, { passive: true })
 
 addEventListener('keydown', (event) => {
   const { target, key } = event
   if (key === 'Escape') {
-    if (target.matches('.address input')) return target.blur()
+    if (target.matches('.address input:not([name=text])')) return target.blur()
     return send({ do: 'key', name: 'escape' })
   }
   if (key === 'Enter' && !event.shiftKey && target.matches('textarea')) {
@@ -101,7 +120,8 @@ addEventListener('keydown', (event) => {
     const list = [...document.querySelectorAll('.results button')]
     const index = list.indexOf(document.activeElement) + (key === 'ArrowDown' ? 1 : -1)
     event.preventDefault()
-    return (list[index] ?? document.querySelector('[data-autofocus]'))?.focus()
+    const field = document.querySelector('.suggestions') ? '.pane:has(.suggestions) .address input' : '[data-autofocus]'
+    return (list[index] ?? document.querySelector(field))?.focus()
   }
   if (target.matches('.divider')) {
     const step = { ArrowLeft: -0.05, ArrowRight: 0.05 }[key]

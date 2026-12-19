@@ -1,11 +1,11 @@
-//! A file with the accounts, groups, favourites and settings, to find them again on another computer.
+//! A file with the accounts, spaces, groups, favourites and settings, to find them again on another computer.
 //! Never the sessions, the history or the keys: the file would open every account to whoever finds it.
 
 use crate::{
     address, catalog,
     library::{Library, Page},
     settings::Settings,
-    workspace::{Account, Group, Workspace},
+    workspace::{Account, Group, Space, View, Workspace},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -20,6 +20,8 @@ pub struct Backup {
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default)]
+    spaces: Vec<Space>,
+    #[serde(default)]
     favourites: Vec<Page>,
     #[serde(default)]
     settings: Settings,
@@ -31,6 +33,7 @@ impl Backup {
             multabs: FORMAT,
             accounts: workspace.accounts.iter().filter(|a| !a.is_browser()).cloned().collect(),
             groups: workspace.groups.clone(),
+            spaces: workspace.spaces.iter().map(|s| Space { view: View::default(), ..s.clone() }).collect(),
             favourites: library.favourites.clone(),
             settings: settings.clone(),
         }
@@ -51,8 +54,15 @@ impl Backup {
             }
             account.icon = account.icon.take().filter(|i| i.starts_with("data:image/"));
         }
+        backup.spaces.retain(|s| !s.id.is_empty() && !s.name.is_empty());
+        for space in &mut backup.spaces {
+            space.name = space.name.chars().take(30).collect();
+            if !catalog::COLORS.contains(&space.color.as_str()) {
+                space.color = catalog::COLORS[0].into();
+            }
+        }
         backup.favourites.retain(|p| address::is_web(&p.url));
-        backup.settings.ads_allowed.retain(|h| !h.is_empty() && h.len() < 254);
+        backup.settings = backup.settings.repaired();
         Some(backup)
     }
 
@@ -65,6 +75,11 @@ impl Backup {
         for group in self.groups {
             if !workspace.groups.iter().any(|g| g.id == group.id) {
                 workspace.save_group(group);
+            }
+        }
+        for space in self.spaces {
+            if !workspace.spaces.iter().any(|s| s.id == space.id) {
+                workspace.save_space(space);
             }
         }
         for page in self.favourites {
@@ -88,7 +103,9 @@ mod tests {
             id: "a".into(), site_id: Some("discord".into()), url: "https://discord.com/app".into(), name: "Gaming".into(), color: "#3DBE7B".into(),
             icon: None, muted: true, quiet: false,
         });
-        ws.tabs.push(Tab { id: "t".into(), account_id: "a".into(), url: "https://discord.com/channels/secret".into(), title: String::new() });
+        ws.tabs.push(Tab::new("t".into(), "a", "https://discord.com/channels/secret"));
+        ws.save_space(Space { id: "s".into(), name: "Games".into(), color: "#3DBE7B".into(), accounts: vec!["a".into()], view: View::default() });
+        ws.enter(Some("s"));
         ws.save_group(Group { id: "g".into(), name: "Play".into(), accounts: vec!["a".into(), "browser".into()] });
         let page = |url: &str| Page { url: url.into(), title: "T".into(), account_id: "browser".into(), at: 1 };
         let mut library = Library::default();
@@ -107,7 +124,8 @@ mod tests {
         assert_eq!(Backup::read(&text).unwrap().restore(&mut ws2, &mut library2, &mut settings2), 1);
         assert_eq!((ws2.accounts.len(), &ws2.groups, &library2.favourites, settings2.theme), (2, &ws.groups, &library.favourites, Theme::Dark));
         assert_eq!(Backup::read(&text).unwrap().restore(&mut ws2, &mut library2, &mut settings2), 0);
-        assert_eq!((ws2.accounts.len(), ws2.groups.len(), library2.favourites.len()), (2, 1, 1));
+        assert_eq!((ws2.accounts.len(), ws2.groups.len(), ws2.spaces.len(), library2.favourites.len()), (2, 1, 1, 1));
+        assert_eq!((ws2.spaces[0].accounts.as_slice(), &ws2.space), (["a".to_owned()].as_slice(), &None));
     }
 
     #[test]

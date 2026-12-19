@@ -1,8 +1,8 @@
 //! The websites on screen: one web view for each awake tab, each in the storage of its account.
 
-use crate::{Outbox, actor::Message, blocker::Blocker, platform, sessions::Sessions, state::{Screen, State}};
-use multabs_core::geometry::{ASSISTANT_BAR, PANE_BAR, Rect};
-use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
+use crate::{Outbox, actor::Message, blocker::Blocker, extensions::{self, Extension}, platform, sessions::Sessions, state::{Screen, State}};
+use multabs_core::{address, geometry::{ASSISTANT_BAR, PANE_BAR, Rect}};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant}};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Url, Webview, WebviewUrl, WebviewWindowBuilder, Window, window::WindowBuilder,
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder},
@@ -24,7 +24,13 @@ const ASSISTANT_SCRIPT: &str = concat!(
       event.preventDefault()
       event.stopImmediatePropagation()
       window.__TAURI_INTERNALS__?.invoke('site_message', { message: { kind: 'key', name } }).catch(() => {})
-    }, true)"#, "\n})()",
+    }, true)
+    let told = 0
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(type, (event) => {
+      if (!event.isTrusted || Date.now() - told < 20000) return
+      told = Date.now()
+      window.__TAURI_INTERNALS__?.invoke('site_message', { message: { kind: 'key', name: 'touch' } }).catch(() => {})
+    }, { capture: true, passive: true })"#, "\n})()",
 );
 /// Storage of the assistant's websites, apart from every account.
 const ASSISTANT_PROFILE: &str = "assistant";
@@ -33,6 +39,7 @@ struct Live {
     webview: Webview,
     account: String,
     muted: bool,
+    zoom: u16,
     place: Option<Rect>,
     hidden_since: Option<Instant>,
 }
@@ -85,14 +92,25 @@ pub struct Views {
     crashes: Vec<(String, Instant)>,
     /// Tabs to open again even if nobody looks at them: they were awake, and may have something to say.
     wake: Vec<String>,
+    folder: PathBuf,
+    /// Accounts that have the extensions since the engine started.
+    equipped: HashSet<String>,
+    /// Extensions that changed on disk since then, and those to take away.
+    /// Where the assistant's website opens, when not on its first page.
+    question: Option<Url>,
+    pub updated: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 /// More crashes than this in a minute, and the page waits for the user.
 const PATIENCE: usize = 3;
 
 impl Views {
-    pub fn new(app: AppHandle, window: Window, outbox: Outbox, blocker: Blocker) -> Self {
-        Self { app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker, age: 0, crashes: Vec::new(), wake: Vec::new() }
+    pub fn new(app: AppHandle, window: Window, outbox: Outbox, blocker: Blocker, folder: PathBuf) -> Self {
+        Self {
+            app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker, age: 0, crashes: Vec::new(), wake: Vec::new(),
+            folder, equipped: HashSet::new(), question: None, updated: Vec::new(), removed: Vec::new(),
+        }
     }
 
     pub fn get(&self, tab: &str) -> Option<&Webview> {
@@ -109,11 +127,14 @@ impl Views {
         self.sync_mini(state, sessions);
         let mut places: HashMap<String, Rect> = HashMap::new();
         let full = Rect { x: 0.0, y: 0.0, width: state.width, height: state.height };
-        if let Some(tab) = &state.fullscreen {
+        // The interface is under the pages, so a page leaves its place to the list of what is being typed.
+        let typing = state.typing.as_ref().map(|(tab, _)| tab);
+        if state.locked {
+        } else if let Some(tab) = &state.fullscreen {
             places.insert(tab.clone(), full);
         } else if state.screen == Screen::Panes {
             let shown = state.workspace.panes.iter().zip(state.layout().panes());
-            places.extend(shown.filter_map(|(tab, rect)| Some((tab.clone()?, rect.below(PANE_BAR)))));
+            places.extend(shown.filter_map(|(tab, rect)| Some((tab.clone().filter(|t| Some(t) != typing)?, rect.below(PANE_BAR)))));
         }
         if let Some(mini) = &self.mini {
             let size = mini.window.inner_size().unwrap_or_default().to_logical::<f64>(mini.window.scale_factor().unwrap_or(1.0));
@@ -141,6 +162,11 @@ impl Views {
                 platform::set_muted(&live.webview, muted);
                 live.muted = muted;
             }
+            let zoom = state.workspace.tab(id).map_or(100, |t| state.library.zoom_of(&address::host(&t.url)));
+            if zoom != live.zoom {
+                let _ = live.webview.set_zoom(f64::from(zoom) / 100.0);
+                live.zoom = zoom;
+            }
         }
         self.sync_assistant(state, sessions);
         state.status.retain(|id, _| self.live.contains_key(id));
@@ -159,6 +185,7 @@ impl Views {
         if engine {
             // Every page lived in it. The next sync opens them again.
             self.age += 1;
+            self.equipped.clear();
             for (tab, live) in self.live.drain() {
                 let _ = live.webview.close();
                 self.wake.push(tab);
@@ -166,7 +193,7 @@ impl Views {
             if let Some(assistant) = self.assistant.take() {
                 let _ = assistant.webview.close();
             }
-            for (_, popup) in self.app.webview_windows().into_iter().filter(|(label, _)| label.starts_with("popup-")) {
+            for (_, popup) in self.app.webview_windows().into_iter().filter(|(label, _)| is_popup(label)) {
                 let _ = popup.destroy();
             }
             sessions.lost(None);
@@ -226,6 +253,10 @@ impl Views {
         if let Some(keeper) = keeper {
             let _ = keeper.close();
         }
+        if let Some(webview) = webview.as_ref().filter(|_| extensions::AVAILABLE && self.equipped.insert(account.clone())) {
+            let add: Vec<_> = state.extensions.iter().map(|e| (e.id.clone(), extensions::place(&self.folder, &e.id), self.updated.contains(&e.id))).collect();
+            platform::equip(webview, add, self.removed.clone());
+        }
         let Some(webview) = webview else {
             // The next try puts the saved session back again.
             if !self.live.values().any(|other| other.account == account) {
@@ -243,7 +274,7 @@ impl Views {
                 }
             });
         }
-        self.live.insert(id.to_owned(), Live { webview, account, muted: false, place: None, hidden_since: None });
+        self.live.insert(id.to_owned(), Live { webview, account, muted: false, zoom: 100, place: None, hidden_since: None });
         state.status.insert(id.to_owned(), crate::state::Status { loading: true, back: false, forward: false });
         Some(())
     }
@@ -258,7 +289,7 @@ impl Views {
 
     /// Moves a page to the mini window or back. The page is the same one, so a video keeps playing.
     fn sync_mini(&mut self, state: &mut State, sessions: &mut Sessions) {
-        state.mini = state.mini.take().filter(|id| state.workspace.tab(id).is_some_and(|t| !t.url.is_empty()));
+        state.mini = state.mini.take().filter(|id| !state.locked && state.workspace.tab(id).is_some_and(|t| !t.url.is_empty()));
         if self.mini.as_ref().map(|m| &m.tab) == state.mini.as_ref() {
             return;
         }
@@ -402,11 +433,11 @@ impl Views {
             }
             return;
         };
-        let place = state.layout().assistant().filter(|_| state.fullscreen.is_none()).map(|r| r.below(ASSISTANT_BAR).above(ASSISTANT_BAR));
+        let place = state.layout().assistant().filter(|_| state.fullscreen.is_none() && !state.locked).map(|r| r.below(ASSISTANT_BAR).above(ASSISTANT_BAR));
         if self.assistant.is_none() && place.is_some() {
             let keeper = sessions.restore(&self.window, ASSISTANT_PROFILE);
             let outbox = self.outbox.clone();
-            let url = WebviewUrl::External(Url::parse(site).expect("checked by a test"));
+            let url = WebviewUrl::External(self.question.take().unwrap_or_else(|| Url::parse(site).expect("checked by a test")));
             let builder = sessions.isolate(WebviewBuilder::new("assistant", url).initialization_script(ASSISTANT_SCRIPT), ASSISTANT_PROFILE);
             let builder = self.popups(builder, ASSISTANT_PROFILE, move |url| drop(outbox.send(Message::OpenInBrowser(url))));
             let webview = self.made(self.window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(1.0, 1.0)));
@@ -426,14 +457,95 @@ impl Views {
         }
     }
 
+    /// A web view of each account in use.
+    fn one_each(&self) -> Vec<(&str, &Webview)> {
+        let mut seen = HashSet::new();
+        self.live.values().filter(|live| seen.insert(live.account.as_str())).map(|live| (live.account.as_str(), &live.webview)).collect()
+    }
+
+    /// Adds an extension to the accounts in use. The others get it when they are opened.
+    pub fn add_extension(&mut self, extension: &Extension) {
+        self.removed.retain(|id| *id != extension.id);
+        for (_, webview) in self.one_each() {
+            platform::equip(webview, vec![(extension.id.clone(), extensions::place(&self.folder, &extension.id), true)], Vec::new());
+        }
+    }
+
+    pub fn remove_extension(&mut self, id: &str) {
+        self.removed.push(id.to_owned());
+        if let Some(window) = self.app.get_webview_window(&format!("extension-{id}")) {
+            let _ = window.destroy();
+        }
+        for (_, webview) in self.one_each() {
+            platform::equip(webview, Vec::new(), vec![id.to_owned()]);
+        }
+    }
+
+    /// Shows the page of an extension's button in a small window, in the account of the tab in front.
+    pub fn open_extension(&self, extension: &Extension, state: &State, sessions: &Sessions) -> Option<()> {
+        let label = format!("extension-{}", extension.id);
+        if let Some(open) = self.app.get_webview_window(&label) {
+            let _ = open.destroy();
+        }
+        let tab = state.workspace.focused_tab()?;
+        let page = Url::parse(&format!("chrome-extension://{}/{}", extension.id, extension.page.as_deref()?)).ok()?;
+        let (corner, size, scale) = (self.window.outer_position().ok()?, self.window.outer_size().ok()?, self.window.scale_factor().ok()?);
+        let corner = corner.to_logical::<f64>(scale);
+        let (width, height) = (420.0, 620.0);
+        let outbox = self.outbox.clone();
+        let builder = WebviewWindowBuilder::new(&self.app, &label, WebviewUrl::CustomProtocol(page))
+            .title(&extension.name)
+            .inner_size(width, height)
+            .position(corner.x + size.to_logical::<f64>(scale).width - width - 24.0, corner.y + 92.0)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .theme(self.window.theme().ok())
+            .initialization_script(extensions::page_in_front(&tab.url))
+            .on_new_window(move |url, _| {
+                if matches!(url.scheme(), "http" | "https") {
+                    let _ = outbox.send(Message::OpenInBrowser(url.to_string()));
+                }
+                NewWindowResponse::Deny
+            });
+        match sessions.isolate_window(builder, &tab.account_id).build() {
+            Ok(_) => Some(()),
+            Err(error) => {
+                note!("{} cannot be shown: {error}", extension.name);
+                None
+            }
+        }
+    }
+
+    /// Hides or shows the windows that are not the main one.
+    pub fn cover(&self, hide: bool) {
+        for (_, window) in self.app.webview_windows().into_iter().filter(|(label, _)| is_popup(label)) {
+            let _ = if hide { window.hide() } else { window.show() };
+        }
+    }
+
+    /// A page starts again at the normal size.
+    pub fn forget_zoom(&mut self, tab: &str) {
+        if let Some(live) = self.live.get_mut(tab) {
+            live.zoom = 0;
+        }
+    }
+
+    /// Opens the assistant's website on a question.
+    pub fn ask_site(&mut self, url: Url) {
+        match &self.assistant {
+            Some(assistant) => drop(assistant.webview.navigate(url)),
+            None => self.question = Some(url),
+        }
+    }
+
+    pub fn assistant(&self) -> Option<&Webview> {
+        self.assistant.as_ref().map(|a| &a.webview)
+    }
+
     /// Writes the sessions of the accounts in use to disk.
     pub fn save_sessions(&self, sessions: &mut Sessions) {
-        let mut done: Vec<&str> = Vec::new();
-        for live in self.live.values() {
-            if !done.contains(&live.account.as_str()) {
-                sessions.save(&live.account, &live.webview);
-                done.push(&live.account);
-            }
+        for (account, webview) in self.one_each() {
+            sessions.save(account, webview);
         }
         if let Some(assistant) = &self.assistant {
             sessions.save(ASSISTANT_PROFILE, &assistant.webview);
@@ -453,6 +565,11 @@ impl Views {
         }
         !tired.is_empty()
     }
+}
+
+/// Sign-in windows, and those of the extensions.
+fn is_popup(label: &str) -> bool {
+    label.starts_with("popup-") || label.starts_with("extension-")
 }
 
 fn move_to(webview: &Webview, from: Option<Rect>, to: Option<Rect>) {

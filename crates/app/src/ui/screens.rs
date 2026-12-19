@@ -1,10 +1,10 @@
 //! The screens that take the place of the websites.
 
-use super::{Found, account_icon, default_name, file_name, icon, icons::{logo, site_icon}, json, results, siblings};
+use super::{account_icon, default_name, file_name, icon, icons::{logo, page_icon, site_icon}, json, line_of, results, settings::switch, siblings, tool};
 use crate::state::{Change, Command, Page, Picked, Shelf, State};
 use maud::{Markup, html};
 use multabs_core::{
-    address::{self, Engine}, catalog::{self, Category, Site}, library, settings::{Language, Provider, Theme}, text::fill, workspace::{Account, GROUP_LIMIT, Tab},
+    address, catalog::{self, Category, Site}, library::{self, When}, settings::clock, text::fill, workspace::{Account, GROUP_LIMIT, Tab},
 };
 
 fn show(screen: Page) -> String {
@@ -88,16 +88,53 @@ fn account_form(state: &State, account: Option<&Account>, picked: &Picked) -> Ma
                     input name="name" maxlength="60" value=(account.map_or("", |a| &a.name)) data-autofocus autocomplete="off"
                         placeholder={ @if account.is_none() { (default_name(state, picked)) } @else { (t.account_name_hint) } };
                 }
-                fieldset.field { legend { (t.color) }
-                    div.colors {
-                        @for value in catalog::COLORS {
-                            label style={ "--who:" (value) } { input type="radio" name="color" value=(value) checked[value == color] aria-label=(value); }
+                (colors(t.color, color))
+                div.actions {
+                    button.button type="button" data-do=(cancel) { (t.cancel) }
+                    button.button.primary { (if account.is_some() { t.save } else { t.add_and_sign_in }) }
+                }
+            }
+        }
+    }
+}
+
+fn colors(label: &str, chosen: &str) -> Markup {
+    html! {
+        fieldset.field { legend { (label) }
+            div.colors {
+                @for value in catalog::COLORS {
+                    label style={ "--who:" (value) } { input type="radio" name="color" value=(value) checked[value == chosen] aria-label=(value); }
+                }
+            }
+        }
+    }
+}
+
+/// Chooses the accounts of a space. The browser is in all of them, so it is not offered.
+pub fn space(state: &State, id: Option<&str>, picked: &[String]) -> Markup {
+    let (t, ws) = (state.texts, &state.workspace);
+    let known = id.and_then(|id| ws.spaces.iter().find(|s| s.id == id));
+    let free = catalog::COLORS.into_iter().find(|c| !ws.spaces.iter().any(|s| s.color == *c)).unwrap_or(catalog::COLORS[0]);
+    html! {
+        div #space .sheet {
+            form.account-form data-form=(json(&Command::SaveSpace { fields: Default::default() })) {
+                h1 { (if known.is_some() { t.edit_space } else { t.new_space }) }
+                p { (t.space_hint) }
+                label.field { span { (t.space_name) }
+                    input name="name" maxlength="30" required value=(known.map_or("", |s| &s.name)) placeholder=(t.space_name_hint) data-autofocus autocomplete="off"; }
+                (colors(t.color, known.map_or(free, |s| &s.color)))
+                div.picks {
+                    @for account in ws.accounts.iter().filter(|a| !a.is_browser()) {
+                        @let inside = picked.contains(&account.id);
+                        button.line type="button" aria-pressed=(inside) data-do=(json(&Command::PickForSpace { account: account.id.clone() })) {
+                            (account_icon(account, 26)) b { (account.name) } small { (state.site_name(account)) }
+                            span.place { @if inside { (icon("check")) } }
                         }
                     }
                 }
                 div.actions {
-                    button.button type="button" data-do=(cancel) { (t.cancel) }
-                    button.button.primary { (if account.is_some() { t.save } else { t.add_and_sign_in }) }
+                    button.button type="button" data-do=(show(Page::Panes)) { (t.cancel) }
+                    button.button.primary { (t.save) }
                 }
             }
         }
@@ -164,13 +201,11 @@ pub fn start(state: &State, tab: &Tab, focused: bool) -> Markup {
                 input name="address" placeholder=(t.search_web) aria-label=(t.search_web) spellcheck="false" autocomplete="off" data-autofocus[focused];
             }
             @if !state.library.favourites.is_empty() {
-                h2 { (t.favourites) }
-                div.sites { @for page in state.library.favourites.iter().take(12) { (page_tile(state, page)) } }
+                section { h2 { (t.favourites) } div.sites { @for page in state.library.favourites.iter().take(12) { (page_tile(state, page)) } } }
             }
             @let recent: Vec<_> = state.library.history.iter().filter(|p| p.account_id == tab.account_id).take(8).collect();
             @if !recent.is_empty() {
-                h2 { (t.recent) }
-                div.sites { @for page in recent { (page_tile(state, page)) } }
+                section { h2 { (t.recent) } div.sites { @for page in recent { (page_tile(state, page)) } } }
             } @else if state.library.favourites.is_empty() {
                 p.hint { (t.no_favourite) }
             }
@@ -187,18 +222,22 @@ fn page_tile(state: &State, page: &library::Page) -> Markup {
     let host = address::host(&page.url);
     html! {
         button.site.page title=(page.url) data-do=(json(&Command::Visit { account: account.id.clone(), url: page.url.clone() })) {
-            @if account.is_browser() { (site_icon(None, &host, None, 36)) } @else { (account_icon(account, 36)) }
+            @if account.is_browser() { (page_icon(state, &page.url, 36)) } @else { (account_icon(account, 36)) }
             span { b { (page_title(page)) } small { (host) } }
         }
     }
 }
 
-pub fn library(state: &State, shelf: Shelf) -> Markup {
+pub fn library(state: &State, shelf: Shelf, query: &str) -> Markup {
     let t = state.texts;
-    let pages = match shelf {
-        Shelf::Favourites => &state.library.favourites,
-        _ => &state.library.history,
+    let searched = !query.is_empty();
+    let pages: Vec<&library::Page> = match shelf {
+        Shelf::Favourites => state.library.favourites.iter().collect(),
+        _ => state.library.history.iter().filter(|p| !searched || catalog::rank(query, &p.title, &p.url).is_some()).take(300).collect(),
     };
+    // Each page under the day it was seen. The list goes back in time, so a name only starts once.
+    let day = |page: &library::Page| library::when(page.at, state.now, state.offset);
+    let name = |when: When| match when { When::Today => t.today, When::Yesterday => t.yesterday, When::ThisWeek => t.this_week, When::Earlier => t.earlier };
     html! {
         div #library .sheet.page-sheet {
             header.sheet-head {
@@ -218,11 +257,21 @@ pub fn library(state: &State, shelf: Shelf) -> Markup {
                     }
                 } }
             } @else {
-                @if pages.is_empty() { p.hint { (if shelf == Shelf::Favourites { t.no_favourite } else { t.no_history }) } }
-                div.list { @for page in pages.iter().take(300) {
+                @if shelf == Shelf::History && !state.library.history.is_empty() {
+                    form.search data-on-input=(json(&Command::SearchLibrary { fields: Default::default() })) data-form=(json(&Command::SearchLibrary { fields: Default::default() })) {
+                        (icon("search")) input name="query" value=(query) placeholder=(t.search_history) aria-label=(t.search_history) spellcheck="false" autocomplete="off" data-autofocus;
+                    }
+                }
+                @if pages.is_empty() { p.hint { (if searched { t.nothing_found } else if shelf == Shelf::Favourites { t.no_favourite } else { t.no_history }) } }
+                div.list { @for (index, page) in pages.iter().enumerate() {
                     @if let Some(account) = state.workspace.account(&page.account_id) {
-                        button.line title=(page.url) data-do=(json(&Command::Visit { account: account.id.clone(), url: page.url.clone() })) {
-                            (account_icon(account, 26)) b { (page_title(page)) } small { (address::host(&page.url)) }
+                        @if shelf == Shelf::History && (index == 0 || day(pages[index - 1]) != day(page)) { h2.day { (name(day(page))) } }
+                        div.line title=(page.url) {
+                            button.wide data-do=(json(&Command::Visit { account: account.id.clone(), url: page.url.clone() })) {
+                                @if account.is_browser() { (page_icon(state, &page.url, 26)) } @else { (account_icon(account, 26)) }
+                                b { (page_title(page)) } small { (address::host(&page.url)) }
+                            }
+                            @if shelf == Shelf::History { (tool("close", t.forget, &Command::ForgetVisit { account: account.id.clone(), url: page.url.clone() })) }
                         }
                     }
                 } }
@@ -239,6 +288,7 @@ pub fn alerts(state: &State) -> Markup {
             header.sheet-head { h1 { (t.notifications) }
                 div.labelled { (t.do_not_disturb) (switch(t.do_not_disturb, state.settings.do_not_disturb, t.yes, t.no, Change::DoNotDisturb)) } }
             @if state.settings.do_not_disturb { p.hint { (t.do_not_disturb_hint) } }
+            @else if state.silent() { p.hint { (fill(t.quiet_now, "time", clock(state.settings.quiet_to))) } }
             @if state.alerts.list.is_empty() { p.hint { (t.no_notification) } }
             div.list { @for (index, alert) in state.alerts.list.iter().enumerate() {
                 @if let Some(account) = state.workspace.account(&alert.account_id) {
@@ -261,87 +311,7 @@ pub fn go_to(state: &State, query: &str) -> Markup {
                 (icon("search"))
                 input name="query" value=(query) placeholder=(t.go_to) aria-label=(t.go_to) spellcheck="false" autocomplete="off" data-autofocus;
             }
-            div.list.results { @for Found { command, icon, title, detail } in results(state, query) {
-                button.line data-do=(json(&command)) { (icon) b { (title) } small { (detail) } }
-            } }
-        }
-    }
-}
-
-/// Two buttons, yes and no.
-fn switch(label: &str, on: bool, yes: &str, no: &str, change: impl Fn(bool) -> Change) -> Markup {
-    choice(label, &[(yes, change(true), on), (no, change(false), !on)])
-}
-
-fn choice(label: &str, options: &[(&str, Change, bool)]) -> Markup {
-    html! {
-        div.choice role="group" aria-label=(label) {
-            @for (text, change, on) in options { button aria-pressed=(on) data-do=(json(&Command::Set { change: *change })) { (text) } }
-        }
-    }
-}
-
-pub fn settings(state: &State, models: &[String]) -> Markup {
-    let (t, s) = (state.texts, &state.settings);
-    let row = |title: &str, hint: &str, control: Markup| html! {
-        div.row { div { h3 { (title) } @if !hint.is_empty() { p { (hint) } } } (control) }
-    };
-    let theme = |text, value| (text, Change::Theme(value), s.theme == value);
-    let language = |text, value| (text, Change::Language(value), s.language == value);
-    let engines = Engine::ALL.map(|e| (e.name(), Change::Engine(e), s.engine == e));
-    let providers = |list: [Provider; 4]| list.map(|p| (p.name(), Change::Provider(p), s.provider == p));
-    let hours = ["15 min", "1 h", "4 h"];
-    html! {
-        div #settings .sheet.settings {
-            h1 { (t.settings) }
-            h2 { (t.general) }
-            (row(t.appearance, "", choice(t.appearance, &[theme(t.automatic, Theme::System), theme(t.light, Theme::Light), theme(t.dark, Theme::Dark)])))
-            (row(t.language, "", choice(t.language, &[language(t.automatic, Language::System), language("Français", Language::Fr), language("English", Language::En)])))
-            (row(t.start_with_system, "", switch(t.start_with_system, state.autostart, t.yes, t.no, Change::Autostart)))
-            (row(t.background, t.background_hint, switch(t.background, s.background, t.yes, t.no, Change::Background)))
-            (row(t.sleep, t.sleep_hint, choice(t.sleep, &[
-                (t.never, Change::Sleep(0), s.sleep_after == 0), (hours[0], Change::Sleep(15), s.sleep_after == 15),
-                (hours[1], Change::Sleep(60), s.sleep_after == 60), (hours[2], Change::Sleep(240), s.sleep_after == 240),
-            ])))
-            h2 { (t.browser) }
-            (row(t.engine, "", choice(t.engine, &engines)))
-            (row(t.keep_history, "", switch(t.keep_history, s.keep_history, t.yes, t.no, Change::KeepHistory)))
-            @if crate::blocker::AVAILABLE { (row(t.blocker, t.blocker_hint, switch(t.blocker, s.block_ads, t.yes, t.no, Change::BlockAds))) }
-            h2 { (t.assistant_source) }
-            (row(t.assistant_account, t.assistant_account_hint, choice(t.assistant_account, &providers(Provider::SITES))))
-            (row(t.assistant_direct, t.assistant_direct_hint, choice(t.assistant_direct, &providers(Provider::DIRECT))))
-            @if s.provider.site().is_none() {
-                form #key .key data-form=(json(&Command::SaveKey { fields: Default::default() })) {
-                    @if s.provider.needs_key() {
-                        label.field { span { (t.api_key) } input type="password" name="key" autocomplete="off" placeholder=(if state.key_saved { t.api_key_saved } else { "" });
-                            small { (t.api_key_hint) } }
-                    }
-                    label.field { span { (t.model) }
-                        input name="model" list="models" value=(s.model) placeholder=(models.first().map_or(t.model_hint, String::as_str)) spellcheck="false" autocomplete="off"; }
-                    datalist #models { @for model in models { option value=(model) {} } }
-                    button.button { (t.save) }
-                }
-            }
-            @if crate::updates::available() {
-                h2 { (t.updates) }
-                (row(t.updates_auto, t.updates_hint, html! {
-                    div.two {
-                        button.button data-do=(json(&Command::LookForUpdate)) { (t.update_look) }
-                        (switch(t.updates_auto, s.look_for_updates, t.yes, t.no, Change::LookForUpdates))
-                    }
-                }))
-            }
-            h2 { (t.backup) }
-            (row(t.backup_row, t.backup_hint, html! {
-                div.two { button.button data-do=(json(&Command::SaveBackup)) { (t.backup_save) } button.button data-do=(json(&Command::OpenBackup)) { (t.backup_open) } }
-            }))
-            @if let Some(notice) = &state.notice { p.notice role="status" { (notice) } }
-            h2 { (t.privacy) }
-            p.row { (t.privacy_text) }
-            footer {
-                span { "Multabs " (env!("CARGO_PKG_VERSION")) }
-                button.button.primary data-do=(show(Page::Panes)) { (t.done) }
-            }
+            div.list.results { @for line in results(state, query) { (line_of(line)) } }
         }
     }
 }

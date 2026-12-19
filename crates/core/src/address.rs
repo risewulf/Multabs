@@ -77,6 +77,11 @@ pub fn resolve(input: &str, engine: Engine) -> Option<Url> {
     Some(normalize(input).unwrap_or_else(|| engine.search(input)))
 }
 
+/// The page as Google Translate shows it. Google opens the page itself, so this only works for public ones.
+pub fn translated(url: &str, language: &str) -> Option<Url> {
+    is_web(url).then(|| Url::parse_with_params("https://translate.google.com/translate", [("sl", "auto"), ("tl", language), ("u", url)]).expect("a valid address"))
+}
+
 pub fn is_web(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
 }
@@ -162,6 +167,13 @@ mod tests {
         assert_eq!(bare_title("(3) Discord | #general"), "Discord | #general");
         assert_eq!(bare_title("• Discord"), "Discord");
         assert_eq!(bare_title("(draft) Notes"), "(draft) Notes");
+    }
+
+    #[test]
+    fn pages_are_translated_whole() {
+        let url = translated("https://example.com/a?b=1&c=2", "fr").unwrap();
+        assert_eq!(url.as_str(), "https://translate.google.com/translate?sl=auto&tl=fr&u=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1%26c%3D2");
+        assert_eq!(translated("javascript:alert(1)", "fr"), None);
     }
 
     #[test]

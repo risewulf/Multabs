@@ -72,8 +72,28 @@
     tell({ kind: 'icon', url: icon })
   })
 
+  // Someone is there: the lock waits. Said once in a while, not at each move.
+  let told = 0
+  const touch = (event) => {
+    if (!event.isTrusted || Date.now() - told < 20000) return
+    told = Date.now()
+    tell({ kind: 'touch' })
+  }
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(type, touch, { capture: true, passive: true })
+
   addEventListener('focus', () => tell({ kind: 'focus' }))
   addEventListener('fullscreenchange', () => tell({ kind: 'fullscreen', on: !!document.fullscreenElement }), true)
+  // Ctrl and the wheel change the size, unless the page uses them. Listening only while Ctrl is down keeps scrolling fast.
+  let turned = 0
+  const wheel = (event) => {
+    if (event.defaultPrevented || !event.ctrlKey) return
+    event.preventDefault()
+    if (Date.now() - turned < 60 || !event.deltaY) return
+    turned = Date.now()
+    tell({ kind: 'key', name: event.deltaY < 0 ? 'zoomIn' : 'zoomOut' })
+  }
+  addEventListener('keydown', (event) => event.key === 'Control' && addEventListener('wheel', wheel, { passive: false }), true)
+  addEventListener('keyup', (event) => event.key === 'Control' && removeEventListener('wheel', wheel), true)
   addEventListener('keydown', (event) => {
     const name = event.isTrusted && shortcut(event)
     if (!name) return

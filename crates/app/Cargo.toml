@@ -23,9 +23,11 @@ tauri-plugin-updater = "2"
 # Without its default "single-thread", since the web views ask from another thread than the one that loads the lists.
 adblock = { version = "0.13", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
 anthropic = "0.1"
+argon2 = "0.5"
 arboard = { version = "3", default-features = false }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = { version = "3", features = ["termination"] }
 futures-util = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
@@ -33,8 +35,10 @@ maud = "0.27"
 opener = { version = "0.8", features = ["reveal"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+sha2 = "0.10"
 sys-locale = "0.3"
 uuid = { version = "1", features = ["v4", "v5"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.7"

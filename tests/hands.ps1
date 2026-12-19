@@ -47,10 +47,14 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     }
     'pixel' {
       $r = Place
-      $image = Copy-Screen ([int](($r.Left + $r.Right) / 2) + 100) ([int](($r.Top + $r.Bottom) / 2)) 1 1
+      # In the middle of the page, or at a place of the window.
+      if ($word.Count -gt 2) { $x = $r.Left + [int]$word[1]; $y = $r.Top + [int]$word[2] }
+      else { $x = [int](($r.Left + $r.Right) / 2) + 100; $y = [int](($r.Top + $r.Bottom) / 2) }
+      $image = Copy-Screen $x $y 1 1
       $c = $image.GetPixel(0, 0); $image.Dispose()
       $answer = '#{0:x2}{1:x2}{2:x2}' -f $c.R, $c.G, $c.B
     }
+    'size' { $r = Place; $answer = '{0}x{1}' -f ($r.Right - $r.Left), ($r.Bottom - $r.Top) }
     'picture' {
       $r = Place
       $image = Copy-Screen $r.Left $r.Top ([Math]::Max(1, $r.Right - $r.Left)) ([Math]::Max(1, $r.Bottom - $r.Top))

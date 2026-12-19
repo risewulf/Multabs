@@ -5,14 +5,20 @@ use anthropic::{ApiErrorKind, CallError, types::beta::messages::{BetaFallbacksPa
 use futures_util::StreamExt;
 use multabs_core::settings::Provider;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 /// Used when the user did not name a model.
 const CLAUDE: &str = "claude-opus-5-5";
 const MISTRAL: &str = "mistral-large-latest";
 const LONGEST_ANSWER: i64 = 16_000;
 /// Characters of a page that are sent. Enough for a very long article.
-pub const PAGE_LIMIT: usize = 60_000;
+const PAGE_LIMIT: usize = 60_000;
+
+/// Gives the text of a page, or of what is selected in it, which then starts with a mark.
+pub fn read_script() -> String {
+    format!("(() => {{ const s = String(getSelection()).trim(); return s.length > 2 ? '\\u0001' + s.slice(0, {PAGE_LIMIT}) : (document.body?.innerText ?? '').slice(0, {PAGE_LIMIT}) }})()")
+}
+pub const SELECTED: char = '\u{1}';
 
 const SYSTEM: &str = "You are the assistant built into Multabs, a desktop app that keeps several accounts of any website open side by side. \
 Answer the user's questions directly and briefly, in the language they write in. Use short paragraphs, and Markdown only where it helps. \
@@ -40,16 +46,37 @@ pub fn answer(question: Question, outbox: Outbox) -> tauri::async_runtime::JoinH
     tauri::async_runtime::spawn(async move {
         let turn = question.turn;
         let say = |part| drop(outbox.send(Message::answer(turn, part)));
-        let key = vault::read(&key_name(question.provider)).unwrap_or_default();
-        let end = if question.provider.needs_key() && key.is_empty() {
-            Some(Problem::Key)
-        } else if question.provider == Provider::Claude {
-            claude(&question, key, &say).await
-        } else {
-            chat_completions(&question, &key, &say).await
-        };
+        let end = run(&Request { provider: question.provider, model: &question.model, system: SYSTEM, turns: turns(&question.lines) }, &|text| say(Part::Text(text))).await;
         say(Part::End(end));
     })
+}
+
+/// One question, with other instructions than the assistant's. Gives the whole answer at once.
+pub async fn complete(provider: Provider, model: &str, system: &str, question: String) -> (String, Option<Problem>) {
+    let answer = Mutex::new(String::new());
+    let write = |text: String| drop(answer.lock().map(|mut a| a.push_str(&text)));
+    let end = run(&Request { provider, model, system, turns: vec![(true, question)] }, &write).await;
+    (answer.into_inner().unwrap_or_default(), end)
+}
+
+struct Request<'a> {
+    provider: Provider,
+    /// Empty for the usual one.
+    model: &'a str,
+    system: &'a str,
+    /// (from the user, text)
+    turns: Vec<(bool, String)>,
+}
+
+async fn run(request: &Request<'_>, say: &(impl Fn(String) + Sync)) -> Option<Problem> {
+    let key = vault::read(&key_name(request.provider)).unwrap_or_default();
+    if request.provider.needs_key() && key.is_empty() {
+        Some(Problem::Key)
+    } else if request.provider == Provider::Claude {
+        claude(request, key, say).await
+    } else {
+        chat_completions(request, &key, say).await
+    }
 }
 
 /// The conversation as (from the user, text), without the answers that failed.
@@ -65,7 +92,7 @@ fn turns(lines: &[Line]) -> Vec<(bool, String)> {
         .collect()
 }
 
-async fn claude(question: &Question, key: String, say: &impl Fn(Part)) -> Option<Problem> {
+async fn claude(question: &Request<'_>, key: String, say: &impl Fn(String)) -> Option<Problem> {
     let problem = |error: &CallError| match error {
         CallError::Api(error) => match error.kind() {
             ApiErrorKind::Authentication | ApiErrorKind::PermissionDenied => Problem::Key,
@@ -75,12 +102,10 @@ async fn claude(question: &Question, key: String, say: &impl Fn(Part)) -> Option
         },
         _ => Problem::Offline,
     };
-    let model = if question.model.is_empty() { CLAUDE } else { &question.model };
-    let messages: Vec<BetaMessageParam> = turns(&question.lines)
-        .into_iter()
-        .map(|(user, text)| if user { BetaMessageParam::user(text) } else { BetaMessageParam::assistant(text) })
-        .collect();
-    let mut params = MessageCreateParams::new(model, messages, LONGEST_ANSWER).system(SYSTEM);
+    let model = if question.model.is_empty() { CLAUDE } else { question.model };
+    let messages: Vec<BetaMessageParam> =
+        question.turns.iter().cloned().map(|(user, text)| if user { BetaMessageParam::user(text) } else { BetaMessageParam::assistant(text) }).collect();
+    let mut params = MessageCreateParams::new(model, messages, LONGEST_ANSWER).system(question.system);
     if question.model.is_empty() {
         // If the model declines for safety reasons, the service tries again with another one by itself.
         params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
@@ -94,7 +119,7 @@ async fn claude(question: &Question, key: String, say: &impl Fn(Part)) -> Option
         match stream.try_next().await {
             Ok(Some(event)) => {
                 if let Some(text) = event.text_delta() {
-                    say(Part::Text(text.to_owned()));
+                    say(text.to_owned());
                 }
             }
             Ok(None) => break,
@@ -139,8 +164,8 @@ pub async fn models(provider: Provider) -> Vec<String> {
 }
 
 /// OpenAI, Mistral and Ollama share this protocol.
-async fn chat_completions(question: &Question, key: &str, say: &impl Fn(Part)) -> Option<Problem> {
-    let model = match (question.model.as_str(), question.provider) {
+async fn chat_completions(question: &Request<'_>, key: &str, say: &impl Fn(String)) -> Option<Problem> {
+    let model = match (question.model, question.provider) {
         ("", Provider::Mistral) => MISTRAL.to_owned(),
         ("", Provider::Ollama) => match models(Provider::Ollama).await.into_iter().next() {
             Some(model) => model,
@@ -149,8 +174,8 @@ async fn chat_completions(question: &Question, key: &str, say: &impl Fn(Part)) -
         ("", _) => return Some(Problem::Model),
         (model, _) => model.to_owned(),
     };
-    let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
-    messages.extend(turns(&question.lines).into_iter().map(|(user, text)| json!({ "role": if user { "user" } else { "assistant" }, "content": text })));
+    let mut messages = vec![json!({ "role": "system", "content": question.system })];
+    messages.extend(question.turns.iter().map(|(user, text)| json!({ "role": if *user { "user" } else { "assistant" }, "content": text })));
     let request = http().post(format!("{}/chat/completions", base(question.provider))).bearer_auth(key);
     let response = match request.json(&json!({ "model": model, "messages": messages, "stream": true })).send().await {
         Ok(response) => response,
@@ -170,7 +195,7 @@ async fn chat_completions(question: &Question, key: &str, say: &impl Fn(Part)) -
         for event in events.push(&chunk) {
             let choice = &event["choices"][0];
             if let Some(text) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
-                say(Part::Text(text.to_owned()));
+                say(text.to_owned());
             }
             end = match choice["finish_reason"].as_str() {
                 Some("length") => Some(Problem::Cut),
@@ -180,6 +205,52 @@ async fn chat_completions(question: &Question, key: &str, say: &impl Fn(Part)) -
         }
     }
     end
+}
+
+/// An answer without its Markdown signs, for a page that would show them as they are.
+pub fn plain(text: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut out = String::new();
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let line = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
+    for event in Parser::new(text) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            Event::Start(Tag::List(first)) => {
+                line(&mut out);
+                lists.push(first);
+            }
+            Event::Start(Tag::Item) => {
+                line(&mut out);
+                out.push_str(&"  ".repeat(lists.len().saturating_sub(1)));
+                match lists.last_mut() {
+                    Some(Some(number)) => {
+                        out.push_str(&format!("{number}. "));
+                        *number += 1;
+                    }
+                    _ => out.push_str("- "),
+                }
+            }
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+                if lists.is_empty() {
+                    line(&mut out);
+                    out.push('\n');
+                }
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock) if lists.is_empty() => {
+                line(&mut out);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// Reads server-sent events, which can be cut anywhere, even inside a letter.
@@ -210,6 +281,12 @@ mod tests {
             let text: String = stream.as_bytes().chunks(size).flat_map(|c| events.push(c)).map(|e| e["choices"][0]["delta"]["content"].as_str().unwrap().to_owned()).collect();
             assert_eq!(text, "Été 🦀");
         }
+    }
+
+    #[test]
+    fn answers_lose_their_signs_in_a_page() {
+        assert_eq!(plain("Hi **you**,\n\n1. Keep `50 g`.\n2. Wait.\n   - a\n   - b\n\nSee *you*\nsoon"), "Hi you,\n\n1. Keep 50 g.\n2. Wait.\n  - a\n  - b\n\nSee you\nsoon");
+        assert_eq!(plain("  just text 2 < 3 "), "just text 2 < 3");
     }
 
     #[test]

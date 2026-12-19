@@ -1,4 +1,5 @@
 use maud::{Markup, PreEscaped, html};
+use crate::{pictures, state::State};
 use multabs_core::{catalog, workspace::Account};
 
 const LINES: &[(&str, &str)] = &[
@@ -20,6 +21,18 @@ const LINES: &[(&str, &str)] = &[
     ("shield", "M8 2 3.2 3.800v3.700c0 3 2 5.2 4.8 6.5 2.8-1.3 4.8-3.5 4.8-6.500V3.800ZM6 8l1.5 1.500L10.2 6.5"),
     ("shield-off", "M8 2 3.2 3.800v3.700c0 3 2 5.2 4.8 6.5 2.8-1.3 4.8-3.5 4.8-6.500V3.800ZM2.5 13.500l11-11"),
     ("more", "M3.5 8h0M8 8h0M12.5 8h0"),
+    ("lock", "M4.500 7h7a1.500 1.500 0 0 1 1.500 1.500v3.500a1.500 1.500 0 0 1-1.500 1.500h-7A1.500 1.500 0 0 1 3 12V8.500A1.500 1.500 0 0 1 4.500 7ZM5.300 7V5a2.700 2.700 0 0 1 5.400 0v2"),
+    ("translate", "M2 4h7M5.500 2.500V4M8 4c-.6 2.600-2.600 4.700-5.300 5.800M3.800 6.200c.9 1.500 2.200 2.700 3.700 3.400M8 13.500l3-7 3 7M9 11.300h4"),
+    ("puzzle", "M6.300 3.600a1.600 1.600 0 1 1 3.200 0v.700h2.700v2.700h-.700a1.600 1.600 0 1 0 0 3.200h.700v3H3.500V4.300h2.800Z"),
+    ("pin", "M5.500 2.500h5M6.300 2.500v4L4.500 9h7L9.700 6.500v-4M8 9v4.500"),
+    ("check", "m3.500 8.500 3 3 6-7"),
+    ("up", "m4 10 4-4 4 4"),
+    ("down", "m4 6 4 4 4-4"),
+    ("clock", "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.800V8l2.200 1.400"),
+    ("trash", "M3 4.500h10M6.500 4.500V3h3v1.500M4.300 4.500l.6 8.500h6.200l.6-8.500M6.800 7v3.700M9.200 7v3.700"),
+    ("copy", "M6 5.500h6a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6.500a1 1 0 0 1 1-1ZM3 10.500V3a1 1 0 0 1 1-1h6"),
+    ("insert", "M8 2.500V9M5.300 6.500 8 9.200l2.700-2.700M3 9.500V12a1.500 1.500 0 0 0 1.500 1.500h7A1.500 1.500 0 0 0 13 12V9.500"),
+    ("spark", "M8 2.200 9.400 6.600 13.800 8 9.400 9.400 8 13.800 6.600 9.400 2.200 8l4.400-1.400Z"),
     ("muted", "M2.5 6v4H5l3.5 3V3L5 6H2.500Zm8.5.5 3 3m0-3-3 3"),
     ("send", "M8 13V3M3.5 7.5 8 3l4.5 4.5"),
     ("stop", "M4.5 4.500h7v7h-7Z"),
@@ -44,7 +57,7 @@ pub fn logo() -> Markup {
     PreEscaped(include_str!("../../web/logo.svg").replace("<svg ", "<svg width=\"60\" height=\"60\" aria-hidden=\"true\" "))
 }
 
-fn brightness(color: &str) -> f64 {
+pub fn brightness(color: &str) -> f64 {
     let channel = |i: usize| {
         let c = color.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map_or(0.0, |v| f64::from(v) / 255.0);
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -74,6 +87,22 @@ pub fn site_icon(site: Option<&str>, name: &str, picture: Option<&str>, size: u3
     }
 }
 
+/// A page of the browser: the icon of its site, once it is known.
+pub fn page_icon(state: &State, url: &str, size: u32) -> Markup {
+    let host = multabs_core::address::host(url);
+    if !state.icons.contains(&host) {
+        return if url.is_empty() { bare(html! { (icon("globe")) }, size) } else { site_icon(None, &host, None, size) };
+    }
+    let inner = size * 64 / 100;
+    let frame = format!("width:{size}px;height:{size}px;border-radius:{}px", f64::from(size) * 0.27);
+    html! { span.site-icon.plain style=(frame) { img src=(pictures::icon_address(&host)) alt="" width=(inner) height=(inner); } }
+}
+
+fn bare(inside: Markup, size: u32) -> Markup {
+    let frame = format!("width:{size}px;height:{size}px;border-radius:{}px;", f64::from(size) * 0.27);
+    html! { span.account-icon.bare { span.site-icon style=(frame) { (inside) } } }
+}
+
 /// The accounts of a group in one tile, placed as they will open.
 pub fn group_icon(accounts: &[&Account], size: u32) -> Markup {
     let inner = size * 42 / 100;
@@ -91,8 +120,7 @@ pub fn group_icon(accounts: &[&Account], size: u32) -> Markup {
 pub fn account_icon(account: &Account, size: u32) -> Markup {
     let dot = (f64::from(size) * 0.42).round();
     if account.is_browser() {
-        let frame = format!("width:{size}px;height:{size}px;border-radius:{}px;", f64::from(size) * 0.27);
-        return html! { span.account-icon.bare { span.site-icon style=(frame) { (icon("globe")) } } };
+        return bare(icon("globe"), size);
     }
     html! {
         span.account-icon style={ "--who:" (account.color) ";--dot:" (dot) "px" } {

@@ -1,6 +1,7 @@
 //! The few things each system does its own way.
 
 use crate::sessions::SavedCookie;
+use std::path::PathBuf;
 use tauri::{Webview, WebviewWindow, webview::{Cookie, cookie::{SameSite, time::OffsetDateTime}}};
 
 pub use system::*;
@@ -70,6 +71,8 @@ mod system {
         }).collect())
     }
 
+    pub fn equip(_: &Webview, _: Vec<(String, PathBuf, bool)>, _: Vec<String>) {}
+
     pub fn set_muted(webview: &Webview, muted: bool) {
         #[cfg(target_os = "linux")]
         let _ = webview.with_webview(move |view| webkit2gtk::WebViewExt::set_is_muted(&view.inner(), muted));
@@ -83,8 +86,11 @@ mod system {
 mod system {
     use super::*;
     use std::{sync::mpsc, time::Duration};
-    use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler, WindowCloseRequestedEventHandler, take_pwstr};
-    use windows_core::{BOOL, Interface, PCWSTR, PWSTR};
+    use webview2_com::{
+        BrowserExtensionRemoveCompletedHandler, GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler,
+        ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    };
+    use windows_core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
     /// Tells when a process behind a web view dies, which leaves it empty: the one of its page, or the
     /// engine itself (true), which takes every page with it. The others come back on their own.
@@ -186,6 +192,53 @@ mod system {
             }
             Ok(cookies)
         }
+    }
+
+    /// Gives the account of a web view its extensions (name, folder, and whether to load it again), and takes others away.
+    pub fn equip(webview: &Webview, add: Vec<(String, PathBuf, bool)>, remove: Vec<String>) {
+        if add.is_empty() && remove.is_empty() {
+            return;
+        }
+        let _ = webview.with_webview(move |view| {
+            let start = || -> windows_core::Result<()> {
+                unsafe {
+                    let profile = view.controller().CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile7>()?;
+                    let owner = profile.clone();
+                    profile.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
+                        result?;
+                        let mut there = Vec::new();
+                        if let Some(list) = list {
+                            let mut count = 0;
+                            list.Count(&mut count)?;
+                            for index in 0..count {
+                                let extension = list.GetValueAtIndex(index)?;
+                                let mut id = PWSTR::null();
+                                extension.Id(&mut id)?;
+                                let id = take_pwstr(id);
+                                if remove.contains(&id) {
+                                    extension.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(()))))?;
+                                }
+                                there.push(id);
+                            }
+                        }
+                        for (id, folder, again) in &add {
+                            if *again || !there.contains(id) {
+                                let name = id.clone();
+                                let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, _| {
+                                    note!("extension {name} added: {result:?}");
+                                    Ok(())
+                                }));
+                                owner.AddBrowserExtension(&HSTRING::from(folder.as_path()), &done)?;
+                            }
+                        }
+                        Ok(())
+                    })))
+                }
+            };
+            if let Err(error) = start() {
+                note!("no extensions here: {error}");
+            }
+        });
     }
 
     pub fn set_muted(webview: &Webview, muted: bool) {

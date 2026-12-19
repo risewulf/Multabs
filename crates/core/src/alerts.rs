@@ -1,6 +1,6 @@
 //! Notifications: which ones interrupt, and the list of the recent ones.
 
-use crate::{settings::Settings, workspace::Account};
+use crate::workspace::Account;
 use serde::{Deserialize, Serialize};
 
 const LIMIT: usize = 60;
@@ -42,8 +42,8 @@ fn clean(text: &str, limit: usize) -> String {
 }
 
 impl Alerts {
-    /// Records a request. Returns it when it should also interrupt the user.
-    pub fn add(&mut self, request: Request, account: &Account, tab_id: &str, at: u64, settings: &Settings) -> Option<&Alert> {
+    /// Records a request. Returns it when it should also interrupt the user, which `silent` forbids.
+    pub fn add(&mut self, request: Request, account: &Account, tab_id: &str, at: u64, silent: bool) -> Option<&Alert> {
         let title = clean(&request.title, TITLE);
         if title.is_empty() || account.quiet {
             return None;
@@ -57,7 +57,7 @@ impl Alerts {
             tag: request.tag, at, read: false,
         });
         self.list.truncate(LIMIT);
-        (!settings.do_not_disturb).then(|| &self.list[0])
+        (!silent).then(|| &self.list[0])
     }
 
     pub fn unread(&self) -> usize {
@@ -89,10 +89,9 @@ mod tests {
 
     #[test]
     fn do_not_disturb_keeps_the_list_but_does_not_interrupt() {
-        let (mut alerts, mut settings) = (Alerts::default(), Settings::default());
-        assert_eq!(alerts.add(request("Kero", ""), &account(false), "t", 1, &settings).unwrap().body, "Hello there");
-        settings.do_not_disturb = true;
-        assert!(alerts.add(request("Vex", ""), &account(false), "t", 2, &settings).is_none());
+        let mut alerts = Alerts::default();
+        assert_eq!(alerts.add(request("Kero", ""), &account(false), "t", 1, false).unwrap().body, "Hello there");
+        assert!(alerts.add(request("Vex", ""), &account(false), "t", 2, true).is_none());
         assert_eq!((alerts.unread(), alerts.list[0].title.as_str()), (2, "Vex"));
         alerts.read_all();
         assert_eq!(alerts.unread(), 0);
@@ -101,20 +100,20 @@ mod tests {
     #[test]
     fn quiet_accounts_and_empty_requests_are_ignored() {
         let mut alerts = Alerts::default();
-        assert!(alerts.add(request("Kero", ""), &account(true), "t", 1, &Settings::default()).is_none());
-        assert!(alerts.add(request(" \n", ""), &account(false), "t", 1, &Settings::default()).is_none());
+        assert!(alerts.add(request("Kero", ""), &account(true), "t", 1, false).is_none());
+        assert!(alerts.add(request(" \n", ""), &account(false), "t", 1, false).is_none());
         assert!(alerts.list.is_empty());
     }
 
     #[test]
     fn the_same_tag_replaces_and_long_text_is_cut() {
         let mut alerts = Alerts::default();
-        alerts.add(request("1 message", "chat"), &account(false), "t", 1, &Settings::default());
-        alerts.add(request("2 messages", "chat"), &account(false), "t", 2, &Settings::default());
+        alerts.add(request("1 message", "chat"), &account(false), "t", 1, false);
+        alerts.add(request("2 messages", "chat"), &account(false), "t", 2, false);
         assert_eq!(alerts.list.len(), 1);
-        alerts.add(request(&"é".repeat(500), ""), &account(false), "t", 3, &Settings::default());
+        alerts.add(request(&"é".repeat(500), ""), &account(false), "t", 3, false);
         assert_eq!(alerts.list[0].title.chars().count(), TITLE);
-        (0..LIMIT * 2).for_each(|_| { alerts.add(request("x", ""), &account(false), "t", 4, &Settings::default()); });
+        (0..LIMIT * 2).for_each(|_| { alerts.add(request("x", ""), &account(false), "t", 4, false); });
         assert_eq!(alerts.list.len(), LIMIT);
     }
 }

@@ -11,6 +11,7 @@ pub struct Saved {
     pub settings: Settings,
     pub library: Library,
     pub bounds: Option<Bounds>,
+    pub code: Option<crate::lock::Code>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,6 +23,9 @@ pub struct Bounds {
 }
 
 const NAME: &str = "multabs.json";
+const ERASE: &str = "erase-everything";
+/// What holds something of the user. Nothing else is ever erased.
+const OURS: [&str; 10] = [NAME, "multabs.broken.json", "sessions", "web", "icons", "chats", "backdrop", "extensions", "crashes.txt", "EBWebView"];
 
 /// Writes a file in full or not at all, readable by its owner only.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -61,7 +65,30 @@ pub fn load(folder: &Path) -> Saved {
         }
         Saved::default()
     });
-    Saved { workspace: saved.workspace.repaired(), library: saved.library.repaired(), ..saved }
+    Saved { workspace: saved.workspace.repaired(), settings: saved.settings.repaired(), library: saved.library.repaired(), ..saved }
+}
+
+/// Asks for everything to be erased when the app opens again: only then has the engine let go of its files.
+pub fn erase_later(folder: &Path) -> io::Result<()> {
+    write(&folder.join(ERASE), b"")
+}
+
+/// Erases everything if it was asked. The engine of the last time may need a moment to end.
+pub fn erase_now(folder: &Path) {
+    if !folder.join(ERASE).exists() {
+        return;
+    }
+    for _ in 0..40 {
+        let mut left = false;
+        for path in OURS.map(|name| folder.join(name)).iter().filter(|p| p.exists()) {
+            left |= if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.is_err();
+        }
+        if !left {
+            let _ = fs::remove_file(folder.join(ERASE));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 fn previous() -> Option<PathBuf> {
@@ -80,4 +107,23 @@ fn previous() -> Option<PathBuf> {
 
 pub fn save(folder: &Path, saved: &Saved) -> io::Result<()> {
     write(&folder.join(NAME), &serde_json::to_vec(saved)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_erased_only_when_asked() {
+        let folder = std::env::temp_dir().join(format!("multabs-erase-{}", std::process::id()));
+        fs::create_dir_all(folder.join("web/profile")).unwrap();
+        fs::write(folder.join(NAME), "{}").unwrap();
+        fs::write(folder.join("letter.txt"), "not ours").unwrap();
+        erase_now(&folder);
+        assert!(folder.join(NAME).exists());
+        erase_later(&folder).unwrap();
+        erase_now(&folder);
+        assert_eq!(fs::read_dir(&folder).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["letter.txt"]);
+        let _ = fs::remove_dir_all(folder);
+    }
 }

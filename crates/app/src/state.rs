@@ -5,10 +5,11 @@ use multabs_core::{
     alerts::Alerts,
     catalog::Category,
     library::Library,
-    settings::{Language, Provider, Settings, Theme},
+    settings::{Backdrop, Language, Provider, Settings, Theme},
     text::Texts,
     workspace::Workspace,
 };
+use crate::{extensions::Extension, lock::Code, translate::Progress};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -22,9 +23,12 @@ pub enum Screen {
     Remove(String),
     /// A group being made or changed. The accounts are in the order of their panes.
     Group { id: Option<String>, picked: Vec<String> },
-    Library(Shelf),
+    /// A space being made or changed.
+    Space { id: Option<String>, picked: Vec<String> },
+    /// A shelf, and what is searched in it.
+    Library(Shelf, String),
     Alerts,
-    Settings,
+    Settings(Section),
     GoTo(String),
 }
 
@@ -33,6 +37,10 @@ pub struct Picked {
     pub site: Option<String>,
     pub url: String,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Section { #[default] General, Look, Browsing, Security, Assistant }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,11 +73,30 @@ pub enum Command {
     PickForGroup { account: String },
     SaveGroup { #[serde(default)] fields: Fields },
 
+    /// A space, or all the accounts.
+    Enter { space: Option<String> },
+    /// The menu of one space, or the list of them all.
+    SpaceMenu { space: Option<String> },
+    NewSpace,
+    PickForSpace { account: String },
+    SaveSpace { #[serde(default)] fields: Fields },
+
     OpenTab { tab: String },
     CloseTab { tab: String },
     MoveTab { tab: String, index: usize },
     NewTab { account: String },
+    Reopen,
     Go { tab: String, #[serde(default)] fields: Fields },
+    /// What is being typed in the address bar.
+    Suggest { tab: String, #[serde(default)] fields: Fields },
+    StopSuggesting,
+    /// Opens an address in a tab that exists.
+    Open { tab: String, url: String },
+    Find { #[serde(default)] fields: Fields },
+    FindNext { back: bool },
+    /// Larger, smaller, or back to normal with 0.
+    Zoom { tab: String, step: i8 },
+    Translate { tab: String },
     Visit { account: String, url: String },
     Back { tab: String },
     Forward { tab: String },
@@ -87,6 +114,8 @@ pub enum Command {
     Show { screen: Page },
     GoTo { #[serde(default)] fields: Fields },
     OpenFirst { #[serde(default)] fields: Fields },
+    SearchLibrary { #[serde(default)] fields: Fields },
+    ForgetVisit { account: String, url: String },
     ClearHistory,
     ShowDownload { path: String },
     OpenAlert { index: usize },
@@ -95,6 +124,23 @@ pub enum Command {
     ToggleAssistant,
     ToggleQuiet,
     Set { change: Change },
+    Configure { section: Section },
+    SetAccent { #[serde(default)] fields: Fields },
+    SetQuietHours { #[serde(default)] fields: Fields },
+    ChooseBackdrop,
+    AddExtension { #[serde(default)] fields: Fields },
+    RemoveExtension { id: String },
+    OpenExtension { id: String },
+
+    /// Someone is there.
+    Touch,
+    Lock,
+    Unlock { #[serde(default)] fields: Fields },
+    Forgot { asked: bool },
+    EraseAll,
+    SetCode { #[serde(default)] fields: Fields },
+    RemoveCode { #[serde(default)] fields: Fields },
+
     LookForUpdate,
     Update,
     SaveBackup,
@@ -102,10 +148,20 @@ pub enum Command {
     SaveKey { #[serde(default)] fields: Fields },
 
     Ask { #[serde(default)] fields: Fields },
-    IncludePage { on: bool },
+    /// Opens the assistant on a question, from anywhere.
+    AskFor { question: String },
+    /// A ready question about the page in front.
+    Quick { quick: Quick },
+    Include { include: Include },
     StopAnswer,
-    CopyPage,
+    Again,
+    CopyAnswer { line: usize },
+    InsertAnswer { line: usize },
+    SetModel { #[serde(default)] fields: Fields },
     NewChat,
+    ToggleChats,
+    OpenChat { id: u64 },
+    ForgetChat { id: u64 },
 }
 
 pub type Fields = HashMap<String, String>;
@@ -113,6 +169,27 @@ pub type Fields = HashMap<String, String>;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Page { Panes, Favourites, History, Downloads, Alerts, Settings, GoTo }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quick { Summary, Explain, Todo, Reply }
+
+impl Quick {
+    pub const ALL: [Self; 4] = [Self::Summary, Self::Explain, Self::Todo, Self::Reply];
+
+    pub fn name(self, t: &Texts) -> &'static str {
+        match self { Self::Summary => t.quick_summary, Self::Explain => t.quick_explain, Self::Todo => t.quick_todo, Self::Reply => t.quick_reply }
+    }
+
+    pub fn question(self, t: &Texts) -> &'static str {
+        match self { Self::Summary => t.ask_summary, Self::Explain => t.ask_explain, Self::Todo => t.ask_todo, Self::Reply => t.ask_reply }
+    }
+}
+
+/// What goes with a question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Include { #[default] Nothing, Page, AllPanes }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +209,10 @@ pub enum Change {
     LookForUpdates(bool),
     Autostart(bool),
     Provider(Provider),
+    QuietHours(bool),
+    Tint(bool),
+    Backdrop(Backdrop),
+    LockAfter(u32),
 }
 
 /// What is known about a tab that is awake.
@@ -142,10 +223,24 @@ pub struct Status {
     pub forward: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Line {
     Question { text: String, page: Option<String> },
-    Answer { text: String, problem: Option<Problem> },
+    Answer { text: String, #[serde(skip)] problem: Option<Problem> },
+}
+
+/// A conversation that is kept. The text of the pages goes with it, so it can go on later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: u64,
+    pub lines: Vec<Line>,
+}
+
+impl Kept {
+    pub fn title(&self) -> &str {
+        self.lines.iter().find_map(|l| if let Line::Question { text, .. } = l { Some(text.as_str()) } else { None }).unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -164,9 +259,25 @@ pub enum Problem { Key, Limit, Model, Offline, Refused, Cut }
 pub struct Chat {
     pub lines: Vec<Line>,
     pub answering: bool,
-    pub include_page: bool,
-    /// The page was just copied for the assistant's website.
-    pub copied: bool,
+    pub include: Include,
+    /// What was just done, shown for a moment: the answer that was copied or put in the page, or the bar of a website.
+    pub done: Option<Done>,
+    /// When this conversation started, which names it.
+    pub id: u64,
+    /// The conversations kept, newest first.
+    pub kept: Vec<Kept>,
+    pub listing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done { Copied(usize), Inserted(usize), PutInChat, CopiedForChat }
+
+/// Looking for a text in the page in front.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Find {
+    pub tab: String,
+    pub text: String,
+    pub missing: bool,
 }
 
 pub struct State {
@@ -191,9 +302,43 @@ pub struct State {
     pub fullscreen: Option<String>,
     pub autostart: bool,
     pub key_saved: bool,
+
+    pub code: Option<Code>,
+    pub locked: bool,
+    /// What the lock screen says about the last code.
+    pub refused: Option<&'static str>,
+    /// The user forgot the code and is asked whether to erase everything.
+    pub forgot: bool,
+    /// Seconds since 1970, and how many of them the time here is ahead.
+    pub now: u64,
+    pub offset: i64,
+    /// The tab whose address is being typed, and the text.
+    pub typing: Option<(String, String)>,
+    pub find: Option<Find>,
+    pub translations: HashMap<String, Progress>,
+    /// Sites whose icon is in a file.
+    pub icons: HashSet<String>,
+    /// Changes with the user's picture, so the new one is loaded.
+    pub picture: u64,
+    pub extensions: Vec<Extension>,
+    pub adding: bool,
+}
+
+/// An answer can come from the app itself, not only on a website.
+pub fn can_answer(provider: Provider, key_saved: bool) -> bool {
+    provider.site().is_none() && (!provider.needs_key() || key_saved)
 }
 
 impl State {
+    pub fn minute(&self) -> u16 {
+        ((self.now as i64 + self.offset).rem_euclid(24 * 3600) / 60) as u16
+    }
+
+    /// Whether notifications stay in the list for now.
+    pub fn silent(&self) -> bool {
+        self.settings.silent(self.minute())
+    }
+
     pub fn layout(&self) -> multabs_core::geometry::Layout {
         multabs_core::geometry::Layout {
             width: self.width,
