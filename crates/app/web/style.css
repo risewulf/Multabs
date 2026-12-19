@@ -257,6 +257,10 @@ input::placeholder { color: var(--soft); opacity: 1; }
 .sidebar-foot .label { flex: 1; }
 .switch[aria-pressed='true'] { background: var(--lifted); color: var(--ink); }
 
+.sidebar-foot .update { margin-bottom: 4px; background: var(--accent); color: var(--on-accent); font-weight: 560; font-variant-numeric: tabular-nums; }
+.sidebar-foot .update:hover { background: #ff7556; color: var(--on-accent); }
+.two { align-items: center; }
+
 /* Groups */
 .group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 2px 0; }
 .group-head h2 { padding-bottom: 0; }

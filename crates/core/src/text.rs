@@ -161,6 +161,16 @@ texts! {
     no: "Off", "Non";
     privacy: "Where your accounts live", "Où sont tes comptes";
     privacy_text: "You sign in on the real website. Cookies and sessions stay on this computer, and Multabs has no server to send them to.", "Tu te connectes sur le vrai site. Les cookies et les sessions restent sur cet ordinateur, et Multabs n’a aucun serveur où les envoyer.";
+    updates: "Updates", "Mises à jour";
+    updates_auto: "Look for new versions", "Chercher les nouvelles versions";
+    updates_hint: "Multabs asks GitHub a few times a day. Nothing is installed without your click.", "Multabs demande à GitHub quelques fois par jour. Rien ne s’installe sans ton clic.";
+    update_look: "Look now", "Chercher maintenant";
+    update_none: "Multabs is up to date.", "Multabs est à jour.";
+    update_unreachable: "GitHub did not answer. Try again later.", "GitHub ne répond pas. Réessaie plus tard.";
+    update_to: "Update to {v}", "Passer à la {v}";
+    update_hint: "Multabs closes, updates and opens again. You stay signed in.", "Multabs se ferme, se met à jour et se rouvre. Tu restes connecté.";
+    update_progress: "Downloading {n} %", "Téléchargement {n} %";
+    update_failed: "Failed, try again", "Échec, réessayer";
     version: "Version", "Version";
     quit: "Quit", "Quitter";
     show_window: "Show Multabs", "Afficher Multabs";

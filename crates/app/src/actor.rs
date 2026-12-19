@@ -2,8 +2,8 @@
 
 use crate::{
     Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, sessions::Sessions,
-    state::{Change, Chat, Command, Fields, Line, Page, Picked, Problem, Screen, Shelf, State, WindowAction},
-    store::{self, Bounds, Saved}, ui, vault, views::Views,
+    state::{Change, Chat, Command, Fields, Line, NewVersion, Page, Picked, Problem, Screen, Shelf, State, Step, WindowAction},
+    store::{self, Bounds, Saved}, ui, updates, vault, views::Views,
 };
 use base64::Engine as _;
 use multabs_core::{
@@ -24,6 +24,8 @@ const SMALLEST: (f64, f64) = (820.0, 520.0);
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 const SAVE_SESSIONS_EVERY: Duration = Duration::from_secs(15);
 const SLEEP_CHECK: Duration = Duration::from_secs(60);
+const FIRST_LOOK: Duration = Duration::from_secs(12);
+const LOOK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const ICON_LIMIT: usize = 200_000;
 
 #[derive(Clone)]
@@ -46,6 +48,11 @@ pub enum Message {
     PageCopy(String),
     CopySeen,
     Models(Vec<String>),
+    UpdateFound(Box<tauri_plugin_updater::Update>),
+    UpdateNone { asked: bool, reached: bool },
+    UpdateProgress(u8),
+    UpdateReady(Vec<u8>),
+    UpdateFailed,
     MiniClosed,
     BackupTo(PathBuf),
     BackupFrom(PathBuf),
@@ -96,6 +103,7 @@ pub struct Actor {
     /// A question waiting for the text of the page.
     asking: Option<(u64, String)>,
     clipboard: Option<arboard::Clipboard>,
+    update: Option<tauri_plugin_updater::Update>,
 }
 
 fn now() -> u64 {
@@ -152,6 +160,7 @@ impl Actor {
             height: bounds.height,
             mini: None,
             notice: None,
+            update: None,
             fullscreen: None,
             autostart: app.autolaunch().is_enabled().unwrap_or(false),
             key_saved,
@@ -164,7 +173,7 @@ impl Actor {
         let sessions = Sessions::open(&folder);
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
-            save_at: None, turn: 0, answering: None, asking: None, clipboard: None,
+            save_at: None, turn: 0, answering: None, asking: None, clipboard: None, update: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
             actor.state.screen = Screen::Add { query: String::new(), category: None, picked: None };
@@ -175,8 +184,9 @@ impl Actor {
 
     pub fn run(mut self, inbox: Receiver<Message>) {
         let (mut sessions_at, mut sleep_at) = (Instant::now() + SAVE_SESSIONS_EVERY, Instant::now() + SLEEP_CHECK);
+        let mut look_at = Instant::now() + FIRST_LOOK;
         loop {
-            let next = self.save_at.into_iter().chain([sessions_at, sleep_at]).min().unwrap_or(sessions_at);
+            let next = self.save_at.into_iter().chain([sessions_at, sleep_at, look_at]).min().unwrap_or(sessions_at);
             let first = match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -199,6 +209,12 @@ impl Actor {
             if sleep_at <= time {
                 changed |= self.views.sleep(self.state.settings.sleep_after, &mut self.sessions);
                 sleep_at = Instant::now() + SLEEP_CHECK;
+            }
+            if look_at <= time {
+                if self.state.settings.look_for_updates && self.state.update.is_none() {
+                    updates::look(self.app.clone(), self.outbox.clone(), false);
+                }
+                look_at = Instant::now() + LOOK_EVERY;
             }
             if changed {
                 self.views.sync(&mut self.state, &mut self.sessions);
@@ -280,6 +296,19 @@ impl Actor {
             }
             Message::CopySeen => self.state.chat.copied = false,
             Message::Models(models) => self.models = models,
+            Message::UpdateFound(update) => {
+                self.state.update = Some(NewVersion { version: update.version.clone(), step: Step::Found });
+                self.update = Some(*update);
+            }
+            Message::UpdateNone { asked, reached } => {
+                if asked {
+                    let t = self.state.texts;
+                    self.state.notice = Some(if reached { t.update_none } else { t.update_unreachable }.to_owned());
+                }
+            }
+            Message::UpdateProgress(percent) => self.update_step(Step::Downloading(percent)),
+            Message::UpdateReady(file) => self.install(&file),
+            Message::UpdateFailed => self.update_step(Step::Failed),
             Message::MiniClosed => self.state.mini = None,
             Message::BackupTo(path) => {
                 let backup = Backup::of(&self.state.workspace, &self.state.library, &self.state.settings);
@@ -513,6 +542,14 @@ impl Actor {
             }
             Command::ToggleQuiet => self.change(Change::DoNotDisturb(!self.state.settings.do_not_disturb)),
             Command::Set { change } => self.change(change),
+            Command::LookForUpdate => updates::look(self.app.clone(), self.outbox.clone(), true),
+            Command::Update => {
+                let busy = matches!(self.state.update, Some(NewVersion { step: Step::Downloading(_), .. }));
+                if let Some(update) = self.update.clone().filter(|_| !busy) {
+                    self.update_step(Step::Downloading(0));
+                    updates::download(update, self.outbox.clone());
+                }
+            }
             Command::SaveBackup => {
                 let outbox = self.outbox.clone();
                 self.app.dialog().file().set_parent(&self.window).set_file_name("multabs-backup.json").add_filter("Multabs", &["json"]).save_file(move |path| {
@@ -730,6 +767,7 @@ impl Actor {
             }
             Change::DoNotDisturb(value) => settings.do_not_disturb = value,
             Change::BlockAds(value) => settings.block_ads = value,
+            Change::LookForUpdates(value) => settings.look_for_updates = value,
             Change::Autostart(value) => {
                 let launch = self.app.autolaunch();
                 let _ = if value { launch.enable() } else { launch.disable() };
@@ -756,6 +794,32 @@ impl Actor {
             let _ = tray.set_menu(Some(menu));
         }
         self.save_soon();
+    }
+
+    fn update_step(&mut self, step: Step) {
+        if let Some(update) = &mut self.state.update {
+            update.step = step;
+        }
+    }
+
+    /// Everything is written first: on Windows the installer ends the app from inside this call.
+    fn install(&mut self, file: &[u8]) {
+        let Some(update) = &self.update else { return };
+        // Better to refuse a bad file before closing anything.
+        if let Err(error) = update.verify(file) {
+            note!("update refused: {error}");
+            return self.update_step(Step::Failed);
+        }
+        self.save();
+        self.views.save_sessions(&mut self.sessions);
+        match self.update.as_ref().map(|u| u.install(file)) {
+            Some(Ok(())) => self.app.restart(),
+            Some(Err(error)) => {
+                note!("update not installed: {error}");
+                self.update_step(Step::Failed);
+            }
+            None => {}
+        }
     }
 
     fn list_models(&mut self) {

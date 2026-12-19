@@ -5,7 +5,7 @@ mod icons;
 mod panel;
 mod screens;
 
-use crate::state::{Command, Page, Picked, Screen, State, WindowAction};
+use crate::state::{Command, Page, Picked, Screen, State, Step, WindowAction};
 use icons::{account_icon, group_icon, icon};
 use maud::{Markup, PreEscaped, html};
 use multabs_core::{
@@ -181,6 +181,7 @@ fn sidebar(state: &State) -> Markup {
                 }
             }
             div.sidebar-foot {
+                (new_version(state))
                 (foot("plus", t.add_account, Command::Catalogue { category: None }, matches!(state.screen, Screen::Add { .. }), 0))
                 (foot("search", t.go_to_short, Command::Show { screen: Page::GoTo }, matches!(state.screen, Screen::GoTo(_)), 0))
                 (foot("books", t.library, Command::Show { screen: Page::Favourites }, matches!(state.screen, Screen::Library(_)), 0))
@@ -188,6 +189,22 @@ fn sidebar(state: &State) -> Markup {
                     state.screen == Screen::Alerts, state.alerts.unread() as u32))
                 (foot("settings", t.settings, Command::Show { screen: Page::Settings }, state.screen == Screen::Settings, 0))
             }
+        }
+    }
+}
+
+/// The one thing that stands out when there is a new version.
+fn new_version(state: &State) -> Markup {
+    let (t, open) = (state.texts, state.settings.sidebar_open);
+    let Some(update) = &state.update else { return html! {} };
+    let (label, short) = match update.step {
+        Step::Found => (fill(t.update_to, "v", &update.version), String::new()),
+        Step::Downloading(percent) => (fill(t.update_progress, "n", percent), format!("{percent} %")),
+        Step::Failed => (t.update_failed.to_owned(), String::new()),
+    };
+    html! {
+        button.update title={ (label) ". " (t.update_hint) } aria-label=(label) aria-live="polite" data-do=(json(&Command::Update)) {
+            @if open { (icon("update")) span.label { (label) } } @else if short.is_empty() { (icon("update")) } @else { (short) }
         }
     }
 }

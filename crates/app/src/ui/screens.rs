@@ -322,6 +322,15 @@ pub fn settings(state: &State, models: &[String]) -> Markup {
                     button.button { (t.save) }
                 }
             }
+            @if crate::updates::available() {
+                h2 { (t.updates) }
+                (row(t.updates_auto, t.updates_hint, html! {
+                    div.two {
+                        button.button data-do=(json(&Command::LookForUpdate)) { (t.update_look) }
+                        (switch(t.updates_auto, s.look_for_updates, t.yes, t.no, Change::LookForUpdates))
+                    }
+                }))
+            }
             h2 { (t.backup) }
             (row(t.backup_row, t.backup_hint, html! {
                 div.two { button.button data-do=(json(&Command::SaveBackup)) { (t.backup_save) } button.button data-do=(json(&Command::OpenBackup)) { (t.backup_open) } }

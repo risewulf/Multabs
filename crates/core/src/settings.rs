@@ -73,6 +73,7 @@ pub struct Settings {
     /// Keep running in the notification area when the window is closed.
     pub background: bool,
     pub keep_history: bool,
+    pub look_for_updates: bool,
     pub block_ads: bool,
     /// Hosts where the user turned the blocker off.
     pub ads_allowed: Vec<String>,
@@ -85,7 +86,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::System, language: Language::System, sleep_after: 0, sidebar_open: true, engine: Engine::Google,
-            do_not_disturb: false, background: false, keep_history: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
+            do_not_disturb: false, background: false, keep_history: true, look_for_updates: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
         }
     }
 }

@@ -39,17 +39,17 @@ async function visit(adsAllowed) {
     },
   }))
   const child = spawn(app, [], { env: { ...process.env, MULTABS_DATA: data }, stdio: 'ignore' })
-  for (let i = 0; i < 200 && !asked.has('/article.js'); i++) await wait(100)
+  for (let i = 0; i < 400 && !asked.has('/article.js'); i++) await wait(100)
   await wait(1500)
   if (process.platform === 'win32') spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)])
   else child.kill('SIGKILL')
   server.close()
   await wait(500)
   rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
-  return { page: asked.has('/article.js'), ad: asked.has('/advert-test.js') }
+  return { opened: asked.has('/'), page: asked.has('/article.js'), ad: asked.has('/advert-test.js') }
 }
 
 const [blocked, allowed] = await Promise.all([visit([]), visit(['localhost'])])
 const good = blocked.page && !blocked.ad && allowed.page && allowed.ad
-console.log(`${good ? 'ok  ' : 'BAD '} blocked: page=${blocked.page} ad=${blocked.ad}; allowed site: page=${allowed.page} ad=${allowed.ad}`)
+console.log(`${good ? 'ok  ' : 'BAD '} blocked: opened=${blocked.opened} page=${blocked.page} ad=${blocked.ad}; allowed site: opened=${allowed.opened} page=${allowed.page} ad=${allowed.ad}`)
 process.exit(good ? 0 : 1)

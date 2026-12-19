@@ -16,6 +16,7 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 - **Groups.** One click opens several accounts side by side, in the order you chose.
 - **A mini window.** Send a video to a small window that stays on top, without stopping it.
 - **Fewer ads.** Blocks ads and trackers with EasyList and Liste FR, with a switch for each site. On Windows for now.
+- **Updates in one click.** Multabs tells you when there is a new version, installs it and opens again, still signed in. Every update is signed.
 - **A backup file** with your accounts, groups, favourites and settings, to find them on another computer. Never your sign-ins.
 - **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, or all of them with *Do not disturb*.
 - **A browser.** Search, favourites, history and downloads, with the search engine you prefer.

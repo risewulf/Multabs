@@ -19,6 +19,7 @@ tauri = { version = "2.13", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 # Without its default "single-thread", since the web views ask from another thread than the one that loads the lists.
 adblock = { version = "0.13", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
 anthropic = "0.1"

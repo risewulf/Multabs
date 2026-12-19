@@ -95,6 +95,8 @@ pub enum Command {
     ToggleAssistant,
     ToggleQuiet,
     Set { change: Change },
+    LookForUpdate,
+    Update,
     SaveBackup,
     OpenBackup,
     SaveKey { #[serde(default)] fields: Fields },
@@ -127,6 +129,7 @@ pub enum Change {
     KeepHistory(bool),
     DoNotDisturb(bool),
     BlockAds(bool),
+    LookForUpdates(bool),
     Autostart(bool),
     Provider(Provider),
 }
@@ -144,6 +147,15 @@ pub enum Line {
     Question { text: String, page: Option<String> },
     Answer { text: String, problem: Option<Problem> },
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewVersion {
+    pub version: String,
+    pub step: Step,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step { Found, Downloading(u8), Failed }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem { Key, Limit, Model, Offline, Refused, Cut }
@@ -170,8 +182,9 @@ pub struct State {
     pub height: f64,
     /// The tab shown in the mini window.
     pub mini: Option<String>,
-    /// What the last backup or restore did.
+    /// What the last backup, restore or search for an update did.
     pub notice: Option<String>,
+    pub update: Option<NewVersion>,
     /// The tab whose video fills the screen.
     pub fullscreen: Option<String>,
     pub autostart: bool,

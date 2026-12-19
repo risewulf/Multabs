@@ -21,6 +21,7 @@ mod sessions;
 mod state;
 mod store;
 mod ui;
+mod updates;
 mod vault;
 mod views;
 
@@ -64,6 +65,7 @@ fn main() {
 
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(outbox.clone())
         .invoke_handler(tauri::generate_handler![command, site_message])
