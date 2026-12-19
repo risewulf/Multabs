@@ -54,7 +54,8 @@ jobs:
     # SignPath reads the build it signs.
     permissions: { contents: read, actions: read }
     env:
-      SIGN: ${{ matrix.name == 'windows-x64' && inputs.sign != 'no' }}
+      # Not called SIGN: the tool that makes the AppImage would then look for a key of its own.
+      WINDOWS_SIGNING: ${{ matrix.name == 'windows-x64' && inputs.sign != 'no' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -69,7 +70,7 @@ jobs:
       # The app is signed before it goes into the installer. The bundler normally writes in it that it comes from
       # an installer, which would break the signature, so that is done here first.
       - name: Build the app to sign
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         shell: bash
         run: |
           (cd crates/app && npx --yes @tauri-apps/cli@2 build --no-bundle)
@@ -81,11 +82,11 @@ jobs:
             fs.writeFileSync(path, app)"
           echo "VERSION=$(node -p "/^version = \"(.+)\"/m.exec(require('fs').readFileSync('Cargo.toml', 'utf8'))[1]")" >> "$GITHUB_ENV"
       - id: app
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         uses: actions/upload-artifact@v7
         with: { name: unsigned-app, path: target/release/multabs.exe, if-no-files-found: error }
       - name: Sign the app
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -97,11 +98,19 @@ jobs:
           output-artifact-directory: signed
           wait-for-completion-timeout-in-seconds: 3600
           parameters: 'version: "${{ env.VERSION }}"'
-      - if: env.SIGN == 'true'
+      - if: env.WINDOWS_SIGNING == 'true'
         shell: bash
         run: mv -f signed/multabs.exe target/release/multabs.exe
-      # Bundling downloads tools, and a download can fail: what is compiled is kept for the next try.
-      - run: for try in 1 2 3; do npx --yes @tauri-apps/cli@2 ${{ env.SIGN == 'true' && 'bundle --no-binary-patching' || 'build' }} --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break; [ $try = 3 ] && exit 1; sleep 10; done
+      # Bundling downloads tools, and a download can fail. The next try starts clean: with new downloads, and
+      # with an app that does not carry the mark of the other kind of package.
+      - run: |
+          for try in 1 2 3; do
+            npx --yes @tauri-apps/cli@2 ${{ env.WINDOWS_SIGNING == 'true' && 'bundle --no-binary-patching' || 'build' }} --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break
+            [ $try = 3 ] && exit 1
+            rm -rf ~/.cache/tauri
+            [ "$WINDOWS_SIGNING" = true ] || cargo clean --release -p multabs
+            sleep 10
+          done
         shell: bash
         working-directory: crates/app
       - name: Gather the installers
@@ -120,11 +129,11 @@ jobs:
           done
           ls -l files
       - id: installer
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         uses: actions/upload-artifact@v7
         with: { name: unsigned-installer, path: files/Multabs-windows-x64.exe, if-no-files-found: error }
       - name: Sign the installer
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -136,7 +145,7 @@ jobs:
           output-artifact-directory: signed
           wait-for-completion-timeout-in-seconds: 3600
           parameters: 'version: "${{ env.VERSION }}"'
-      - if: env.SIGN == 'true'
+      - if: env.WINDOWS_SIGNING == 'true'
         shell: bash
         run: mv -f signed/Multabs-windows-x64.exe files/Multabs-windows-x64.exe
       # An installer that signs people out must never be published, so the installed app is tested.
@@ -150,7 +159,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           node tests/pages.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
       - name: Check the signatures, also of the app once installed
-        if: env.SIGN == 'true'
+        if: env.WINDOWS_SIGNING == 'true'
         shell: pwsh
         run: |
           foreach ($file in 'files/Multabs-windows-x64.exe', "$env:LOCALAPPDATA/Multabs/multabs.exe") {

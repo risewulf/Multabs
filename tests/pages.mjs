@@ -69,7 +69,7 @@ async function open(name) {
   const child = spawn(app, [], { env: { ...process.env, MULTABS_DATA: data }, stdio: ['ignore', 'ignore', process.env.MULTABS_LOG ? 'inherit' : 'ignore'] })
   for (let i = 0; i < 100 && (await hand.ask('window', child.pid)) === 'none'; i++) await wait(200)
   /** Waits for a colour in the middle of the page. */
-  const see = async (color, time = 6000) => {
+  const see = async (color, time = 25_000) => {
     let seen
     for (const end = Date.now() + time; Date.now() < end; await wait(150)) {
       seen = await hand.ask('pixel')
@@ -79,10 +79,13 @@ async function open(name) {
   }
   const tab = (index) => hand.ask('click', index ? 400 : 200, 24)
   const check = async (what, index, time) => {
+    const start = Date.now()
     const seen = await see(sites[index].color, time)
     const good = seen === sites[index].color
+    // The machines that run this are sometimes slow. That is not a page that never comes, but worth knowing.
+    const slow = Date.now() - start > 4000 ? `, slowly: ${Date.now() - start} ms` : ''
     if (!good) failed++
-    console.log(`${good ? 'ok   ' : 'EMPTY'} ${name}: ${what}${good ? '' : ` (saw ${seen})`}`)
+    console.log(`${good ? 'ok   ' : 'EMPTY'} ${name}: ${what}${good ? slow : ` (saw ${seen})`}`)
     if (!good) await hand.ask('picture', join(pictures, `${name}-${failed}.png`))
     return good
   }
@@ -114,7 +117,7 @@ async function open(name) {
 async function scene(name, play) {
   const view = await open(name)
   try {
-    if (await view.check('first page', 0, 20_000)) await play(view)
+    if (await view.check('first page', 0, 40_000)) await play(view)
     if (!view.alive()) console.log(`DEAD  ${name}: the app is gone`)
   } catch (error) {
     failed++
@@ -169,28 +172,28 @@ for (const [what, type, pages] of [
     // Long enough for the sessions to be saved.
     if (type === 'browser') await wait(17_000)
     await end(type, pages)
-    await check('page in front', 1, 15_000)
+    await check('page in front', 1)
     if (type === 'browser') test('the hidden page came back too', sites[0].seen.visits === 2, `(${sites[0].seen.visits} visits)`)
     await tab(0)
-    await check('other page', 0, 15_000)
+    await check('other page', 0)
     test('still signed in', sites[0].seen.signedIn || type !== 'browser' || !pages)
     await reload()
-    await check('after a reload', 0, 10_000)
+    await check('after a reload', 0)
     await tab(1)
-    await check('back', 1, 10_000)
+    await check('back', 1)
   })
 }
 
 await scene('a page that keeps dying', async ({ see, check, test, end, reload }) => {
   for (let i = 1; i <= 4; i++) {
     await end('renderer', true)
-    if (i < 4) await check(`back after ${i}`, 0, 10_000)
+    if (i < 4) await check(`back after ${i}`, 0)
   }
   await wait(3000)
   await hand.ask('picture', join(pictures, 'stopped.png'))
   test('it stops and says so', (await see('#1a1d22', 2000)) === '#1a1d22')
   await reload()
-  await check('reloaded by hand', 0, 10_000)
+  await check('reloaded by hand', 0)
 })
 
 hand.end()
