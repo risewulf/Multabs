@@ -8,7 +8,7 @@ const server = createServer((q, r) => { if (q.url === '/') seen ||= Date.now(); 
 await new Promise((d) => server.listen(0, d))
 const url = `http://localhost:${server.address().port}/`, wait = (ms) => new Promise((d) => setTimeout(d, ms))
 const apps = [['old', process.argv[2]], ['new', process.argv[3]]], times = { old: [], new: [] }
-for (let i = 0; i < 7; i++) for (const [name, app] of i % 2 ? apps : [...apps].reverse()) {
+for (let i = 0; i < 7; i++) for (const [name, app] of (i + Number(process.argv[4])) % 2 ? apps : [...apps].reverse()) {
   const data = join(tmpdir(), `speed-${name}-${i}`); mkdirSync(data, { recursive: true })
   writeFileSync(join(data, 'multabs.json'), JSON.stringify({ settings: { lookForUpdates: false, blockAds: false }, workspace: { accounts: [{ id: 'a', siteId: null, url, name: 'A', color: '#FF5C38' }], tabs: [{ id: 't', accountId: 'a', url, title: '' }], panes: ['t'], focused: 0, ratio: 0.5 } }))
   seen = 0; const from = Date.now(), child = spawn(app, [], { env: { ...process.env, MULTABS_DATA: data }, stdio: 'ignore' })

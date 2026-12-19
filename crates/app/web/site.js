@@ -83,6 +83,7 @@
 
   addEventListener('focus', () => tell({ kind: 'focus' }))
   addEventListener('fullscreenchange', () => tell({ kind: 'fullscreen', on: !!document.fullscreenElement }), true)
+  const shared = new Set(['favourite', 'history', 'downloads', 'address', 'find', 'zoomIn', 'zoomOut', 'zoomReset'])
   // Ctrl and the wheel change the size, unless the page uses them. Listening only while Ctrl is down keeps scrolling fast.
   let turned = 0
   const wheel = (event) => {
@@ -97,8 +98,16 @@
   addEventListener('keydown', (event) => {
     const name = event.isTrusted && shortcut(event)
     if (!name) return
+    // Documents, maps and editors have their own use for these, so the page goes first, as in a browser.
+    if (shared.has(name)) return
     event.preventDefault()
     event.stopImmediatePropagation()
     tell({ kind: 'key', name })
   }, true)
+  addEventListener('keydown', (event) => {
+    const name = event.isTrusted && !event.defaultPrevented && shortcut(event)
+    if (!name || !shared.has(name)) return
+    event.preventDefault()
+    tell({ kind: 'key', name })
+  })
 })()
