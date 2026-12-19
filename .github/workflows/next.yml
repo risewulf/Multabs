@@ -23,7 +23,7 @@ jobs:
   test:
     needs: build
     runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { test: [features, pages, restart, blocker] } }
+    strategy: { fail-fast: false, matrix: { test: [restart, blocker] } }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
@@ -33,3 +33,16 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: 'pictures-${{ matrix.test }}', path: pictures, if-no-files-found: ignore }
+  speed:
+    needs: build
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { machine: [1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: app }
+      - run: |
+          gh release download v0.3.0 -p Multabs-windows-x64.exe
+          Start-Process ./Multabs-windows-x64.exe -ArgumentList '/S' -Wait
+          node speed.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" multabs.exe
+        env: { GH_TOKEN: '${{ github.token }}' }

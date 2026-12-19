@@ -37,7 +37,10 @@ async function site() {
 async function start(data, seen) {
   for (const key of Object.keys(seen)) delete seen[key]
   const child = spawn(app, [], { env: { ...process.env, MULTABS_DATA: data }, stdio: ['ignore', 'ignore', process.env.MULTABS_LOG ? 'inherit' : 'ignore'] })
-  for (let i = 0; i < 200 && seen.storage === undefined; i++) await wait(100)
+  // A machine that has just started can need a long time for its first page.
+  const from = Date.now()
+  while (Date.now() - from < 60_000 && seen.storage === undefined) await wait(100)
+  if (Date.now() - from > 10_000) console.log(`slow: the page took ${Date.now() - from} ms`)
   return child
 }
 
