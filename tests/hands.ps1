@@ -18,6 +18,14 @@ public static class Win {
     EnumWindows((window, data) => { uint process; GetWindowThreadProcessId(window, out process); if (process == wanted && IsWindowVisible(window)) count++; return true; }, IntPtr.Zero);
     return count;
   }
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint kind);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  // As a real keyboard does, with the place of each key. SendKeys leaves it out, and the shortcuts look at it.
+  public static void Press(byte[] keys) {
+    foreach (byte key in keys) { keybd_event(key, (byte)MapVirtualKey(key, 0), 0, UIntPtr.Zero); System.Threading.Thread.Sleep(20); }
+    Array.Reverse(keys);
+    foreach (byte key in keys) { keybd_event(key, (byte)MapVirtualKey(key, 0), 2, UIntPtr.Zero); System.Threading.Thread.Sleep(20); }
+  }
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
 }
 '@
@@ -66,6 +74,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $answer = ConvertTo-Json -Compress -InputObject $list
     }
     'count' { $answer = [Win]::Count([uint32]$word[1]) }
+    'press' {
+      $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; escape = 0x1B; back = 8; plus = 0x6B }
+      [Win]::Press([byte[]]@($word[1].Split('+') | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { [int][char]$_.ToUpper() } }))
+    }
     'type' { [Windows.Forms.SendKeys]::SendWait($word[1]) }
     'end' { Stop-Process -Id $word[1] -Force -ErrorAction SilentlyContinue }
   }

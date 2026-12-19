@@ -49,7 +49,12 @@ export type Settings = {
 
 export type Screen = 'panes' | 'add' | 'edit' | 'settings'
 
+export type Space = { id: string; name: string; color: string; accounts: string[] }
+
 export type AppState = Workspace & {
+  spaces: Space[]
+  /** The space on screen, or null for all the accounts. */
+  space: string | null
   settings: Settings
   status: Record<string, TabStatus>
   screen: Screen
@@ -66,6 +71,7 @@ export type Command =
   | { type: 'account.open'; id: string }
   | { type: 'account.menu'; id: string }
   | { type: 'account.remove'; id: string }
+  | { type: 'space.enter'; id: string | null }
   | { type: 'tab.open'; id: string }
   | { type: 'tab.close'; id: string }
   | { type: 'tab.move'; id: string; index: number }

@@ -111,6 +111,14 @@ h2 { font-size: 13px; font-weight: 600; }
   position: fixed; top: var(--titlebar); bottom: 0; left: 0; width: var(--sidebar); padding: 0 8px 8px;
   display: flex; flex-direction: column; gap: 8px;
 }
+.spaces { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 0 0; }
+.spaces button { height: 28px; padding: 0 8px; border-radius: 8px; display: flex; align-items: center; gap: 5px; color: var(--soft); font-weight: 500; white-space: nowrap; }
+.spaces button:hover { background: var(--raised); color: var(--ink); }
+.spaces [aria-pressed='true'] { background: var(--lifted); color: var(--ink); }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.account-list { animation: list-in 180ms var(--out); }
+@keyframes list-in { from { opacity: 0; transform: translateX(-8px); } }
+@media (prefers-reduced-motion: reduce) { .account-list { animation: none; } }
 .account-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 14px; padding-top: 4px; }
 .sidebar:not(.open) .account-list { gap: 6px; }
 .group { display: flex; flex-direction: column; gap: 2px; }

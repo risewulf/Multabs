@@ -1,5 +1,5 @@
 import { clampRatio } from './geometry.ts'
-import type { Account, PaneCount, Tab, Workspace } from './types.ts'
+import type { Account, AppState, PaneCount, Tab, Workspace } from './types.ts'
 
 export const emptyWorkspace = (): Workspace => ({
   accounts: [],
@@ -8,6 +8,10 @@ export const emptyWorkspace = (): Workspace => ({
   focused: 0,
   ratio: 0.5,
 })
+
+/** Whether an account belongs to the space on screen. */
+export const listed = ({ spaces, space }: Pick<AppState, 'spaces' | 'space'>, accountId: string): boolean =>
+  !space || !!spaces.find((s) => s.id === space)?.accounts.includes(accountId)
 
 /** Shows a tab: focuses the pane it is already in, otherwise puts it in the focused pane. */
 export function showTab(ws: Workspace, tabId: string): Workspace {

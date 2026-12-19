@@ -2,6 +2,7 @@ import { AccountIcon, Icon } from './icons.tsx'
 import { send, useShared } from './state.ts'
 import { siteById } from '../shared/catalog.ts'
 import { hostOf } from '../shared/url.ts'
+import { listed } from '../shared/workspace.ts'
 import type { Account } from '../shared/types.ts'
 
 const siteName = (account: Account) => siteById.get(account.siteId ?? '')?.name ?? hostOf(account.url)
@@ -13,14 +14,22 @@ export function Sidebar() {
 
   // Accounts of one site sit together, sites in the order they were first added.
   const groups = new Map<string, Account[]>()
-  for (const account of state.accounts) {
+  for (const account of state.accounts.filter((a) => listed(state, a.id))) {
     const key = siteName(account)
     groups.set(key, [...(groups.get(key) ?? []), account])
   }
 
   return (
     <nav className={`sidebar${open ? ' open' : ''}`} aria-label={t('accounts')}>
-      <div className="account-list">
+      {open && (
+        <div className="spaces" role="group" aria-label={t('spaces')}>
+          <button aria-pressed={!state.space} onClick={() => send({ type: 'space.enter', id: null })}>{t('all')}</button>
+          {state.spaces.map(({ id, name, color }) => (
+            <button key={id} aria-pressed={state.space === id} onClick={() => send({ type: 'space.enter', id })}><i className="dot" style={{ background: color }} />{name}</button>
+          ))}
+        </div>
+      )}
+      <div className="account-list" key={state.space ?? 'all'}>
         {[...groups].map(([site, accounts]) => (
           <div className="group" key={site}>
             {open && <h2>{site}</h2>}

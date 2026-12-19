@@ -175,7 +175,7 @@ impl Actor {
         }
         let window = builder.build()?;
         let interface = interface(&window, &outbox)?;
-        let (extensions, updated) = extensions::open(&folder);
+        let found = extensions::open(&folder);
         let sessions = Sessions::open(&folder);
         let kept = sessions.read_private(CHATS).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let key_saved = saved.settings.provider.needs_key() && vault::read(&assistant::key_name(saved.settings.provider)).is_some();
@@ -208,7 +208,7 @@ impl Actor {
             translations: HashMap::new(),
             icons: pictures::icons(&folder),
             picture: now(),
-            extensions,
+            extensions: found.list,
             adding: false,
         };
         let tray = desktop::tray(&app, outbox.clone(), &state).ok();
@@ -217,7 +217,7 @@ impl Actor {
             blocker.start(&folder);
         }
         let mut views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone(), folder.clone());
-        views.updated = updated;
+        (views.updated, views.removed) = (found.updated, found.removed);
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
             save_at: None, turn: 0, answering: None, asking: None, translating: HashMap::new(), clipboard: None, update: None,
@@ -475,6 +475,10 @@ impl Actor {
             Message::BackupFrom(path) => {
                 let read = std::fs::read_to_string(path).ok().and_then(|text| Backup::read(&text));
                 let added = read.map(|b| b.restore(&mut self.state.workspace, &mut self.state.library, &mut self.state.settings));
+                // The picture itself is not in the file.
+                if self.state.settings.backdrop == Backdrop::Own && !self.folder.join("backdrop").exists() {
+                    self.state.settings.backdrop = Backdrop::None;
+                }
                 self.apply();
                 let t = self.state.texts;
                 self.state.notice = Some(added.map_or_else(|| t.backup_failed.to_owned(), |n| fill(t.backup_restored, "n", n)));
@@ -835,7 +839,7 @@ impl Actor {
                 if self.state.extensions.iter().any(|e| e.id == id) {
                     self.state.extensions.retain(|e| e.id != id);
                     self.views.remove_extension(&id);
-                    let _ = std::fs::remove_dir_all(extensions::place(&self.folder, &id));
+                    extensions::remove(&self.folder, &id);
                     self.state.notice = Some(self.state.texts.extension_removed.to_owned());
                 }
             }
@@ -1631,7 +1635,7 @@ impl Actor {
         }
         tauri::async_runtime::spawn(async move {
             for extension in list {
-                if extensions::outdated(&extension).await {
+                if extensions::outdated(&folder, &extension).await {
                     let new = extensions::download(folder.clone(), extension.id.clone(), true).await;
                     note!("{}: new version downloaded: {}", extension.name, new.is_some());
                 }

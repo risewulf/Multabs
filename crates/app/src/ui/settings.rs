@@ -1,6 +1,6 @@
 //! The settings, in five parts.
 
-use super::{icon, json};
+use super::{extension_icon, icon, json};
 use crate::{extensions, pictures, state::{Change, Command, Page, Section, State}};
 use maud::{Markup, html};
 use multabs_core::{
@@ -142,7 +142,7 @@ fn browsing(state: &State) -> Markup {
             }
             div.list { @for extension in &state.extensions {
                 div.line {
-                    img src=(pictures::extension_address(&extension.id)) alt="" width="26" height="26";
+                    (extension_icon(extension, 26))
                     b { (extension.name) } small { (extension.version) }
                     @if extension.page.is_some() { button.button data-do=(json(&Command::OpenExtension { id: extension.id.clone() })) { (t.open) } }
                     button.tool title=(t.remove) aria-label={ (t.remove) " " (extension.name) } data-do=(json(&Command::RemoveExtension { id: extension.id.clone() })) { (icon("trash")) }

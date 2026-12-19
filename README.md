@@ -13,14 +13,19 @@ Two Discord accounts, three GitHub accounts, work and personal Gmail: Multabs ke
 - **Any website.** A catalogue of 106 sites, plus any address you type.
 - **As many accounts as you like.** Cookies, storage and cache are separate for each one, and survive a restart.
 - **Up to four panes.** See several accounts at the same time, with Mac-style tabs you can reorder.
+- **Spaces.** Personal, work, games: each space only shows its own accounts and tabs, and comes back as you left it.
 - **Groups.** One click opens several accounts side by side, in the order you chose.
 - **A mini window.** Send a video to a small window that stays on top, without stopping it.
 - **Fewer ads.** Blocks ads and trackers with EasyList and Liste FR, with a switch for each site. On Windows for now.
 - **Updates in one click.** Multabs tells you when there is a new version, installs it and opens again, still signed in. Every update is signed.
 - **A backup file** with your accounts, groups, favourites and settings, to find them on another computer. Never your sign-ins.
-- **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, or all of them with *Do not disturb*.
-- **A browser.** Search, favourites, history and downloads, with the search engine you prefer.
-- **An assistant.** Claude, ChatGPT, Gemini or Le Chat in a side panel, signed in with your own account. Or a model running on your computer with Ollama, or your own key.
+- **Notifications that say who they are for.** Each one names the account, and a click opens the right tab. Turn them off for one account, for all of them with *Do not disturb*, or every night with *Quiet hours*.
+- **A browser.** Suggestions as you type, favourites, history, downloads, pinned tabs, a size for each site, and the search engine you prefer.
+- **Extensions.** Add those of the Chrome Web Store. On Windows for now.
+- **Translation.** One click translates a page in place with the model of the assistant, or opens it in Google Translate.
+- **An assistant.** Claude, ChatGPT, Gemini or Le Chat in a side panel, signed in with your own account. Or a model running on your computer with Ollama, or your own key. It sums up a page, compares the ones on screen and helps you reply.
+- **Your colours.** Pick a colour and a background, or use your own picture.
+- **A lock.** A code hides everything when Multabs opens, or when you walk away.
 - **Go to anything.** Ctrl+K finds an account, a page or a site in a few letters.
 - **Private.** You sign in on the real website. Sessions stay on your computer, encrypted, and there is no Multabs server.
 
@@ -44,9 +49,17 @@ On macOS, use Cmd instead of Ctrl, except to switch tabs with Ctrl+Tab.
 | Ctrl+K | Go to an account, a page or a site |
 | Ctrl+T | New tab |
 | Ctrl+W | Close the tab |
+| Ctrl+Shift+T | Open the last closed tab again |
+| Ctrl+L | Type an address |
+| Ctrl+F | Find in the page |
+| Ctrl++, Ctrl+-, Ctrl+0 | Larger, smaller, normal size |
+| Ctrl+D, Ctrl+H, Ctrl+J | Favourite, history, downloads |
 | Ctrl+1 to Ctrl+9 | Go to a tab |
 | Ctrl+Tab | Next tab |
+| Ctrl+Shift+1 to Ctrl+Shift+9 | All the accounts, then each space |
+| Ctrl+Shift+L | Lock |
 | Ctrl+Alt+1 to Ctrl+Alt+4 | Number of panes |
+| Ctrl+Alt+T | Translate the page |
 | Ctrl+Alt+S | Show or hide names in the sidebar |
 | Ctrl+Alt+A | Open or close the assistant |
 | Ctrl+Alt+M | Send the page to the mini window, or bring it back |
@@ -66,6 +79,7 @@ cargo run
 | `node tests/restart.mjs <app>` | Checks that a built app keeps people signed in |
 | `node tests/blocker.mjs <app>` | Checks that a built app blocks ads, on Windows |
 | `node tests/pages.mjs <app>` | Checks that pages stay on screen and come back after a crash, on Windows |
+| `node tests/features.mjs <app>` | Checks the lock, spaces, extensions and translation, on Windows |
 
 | Folder | What is in it |
 | --- | --- |

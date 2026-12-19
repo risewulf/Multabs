@@ -8,6 +8,7 @@ use std::{fs, io::{Cursor, Read}, path::{Path, PathBuf}, time::Duration};
 
 pub const AVAILABLE: bool = cfg!(windows);
 pub const STORE: &str = "https://chromewebstore.google.com/category/extensions";
+const REMOVED: &str = "removed.txt";
 const LARGEST_FILE: u64 = 150_000_000;
 const LARGEST_FOLDER: u64 = 600_000_000;
 
@@ -18,6 +19,17 @@ pub struct Extension {
     pub version: String,
     /// The small page its button opens, or else its settings.
     pub page: Option<String>,
+    pub icon: bool,
+}
+
+/// What is on this computer when the app opens.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub list: Vec<Extension>,
+    /// Those that just got a new version.
+    pub updated: Vec<String>,
+    /// Those that were taken away. An account that was not open then may still have them.
+    pub removed: Vec<String>,
 }
 
 fn root(folder: &Path) -> PathBuf {
@@ -33,10 +45,9 @@ fn waiting(folder: &Path, id: &str) -> PathBuf {
     root(folder).join(format!("{id}.new"))
 }
 
-/// The extensions on this computer, and which ones just got a new version.
-pub fn open(folder: &Path) -> (Vec<Extension>, Vec<String>) {
+pub fn open(folder: &Path) -> Found {
     if !AVAILABLE {
-        return (Vec::new(), Vec::new());
+        return Found::default();
     }
     let names = || fs::read_dir(root(folder)).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
     let mut updated = Vec::new();
@@ -50,9 +61,31 @@ pub fn open(folder: &Path) -> (Vec<Extension>, Vec<String>) {
             let _ = fs::remove_dir_all(&new);
         }
     }
-    let mut list: Vec<Extension> = names().filter(|n| id_in(n).is_some_and(|id| id == *n)).filter_map(|id| read(&place(folder, &id), &id)).collect();
+    let mut list = Vec::new();
+    for id in names().filter(|n| id_in(n).is_some_and(|id| id == *n)) {
+        match read(&place(folder, &id), &id) {
+            Some(extension) => list.push(extension),
+            // What is left of one that was taken away.
+            None => drop(fs::remove_dir_all(place(folder, &id))),
+        }
+    }
     list.sort_by_key(|e| e.name.to_lowercase());
-    (list, updated)
+    let removed = fs::read_to_string(root(folder).join(REMOVED)).unwrap_or_default();
+    let removed = removed.lines().filter(|id| !list.iter().any(|e| e.id == *id)).map(str::to_owned).collect();
+    Found { list, updated, removed }
+}
+
+/// Takes an extension away for good. The engine may still be reading some of its files: without its
+/// manifest, the rest goes at the next start.
+pub fn remove(folder: &Path, id: &str) {
+    let mut removed: Vec<String> = fs::read_to_string(root(folder).join(REMOVED)).unwrap_or_default().lines().map(str::to_owned).collect();
+    if !removed.iter().any(|known| known == id) {
+        removed.push(id.to_owned());
+    }
+    let _ = fs::write(root(folder).join(REMOVED), removed.join("\n"));
+    let _ = fs::remove_file(place(folder, id).join("manifest.json"));
+    let _ = fs::remove_dir_all(place(folder, id));
+    let _ = fs::remove_dir_all(waiting(folder, id));
 }
 
 fn manifest(folder: &Path) -> Option<Value> {
@@ -70,7 +103,7 @@ fn read(folder: &Path, id: &str) -> Option<Extension> {
     };
     let page = [&manifest["action"]["default_popup"], &manifest["browser_action"]["default_popup"], &manifest["options_ui"]["page"], &manifest["options_page"]]
         .into_iter().filter_map(text).map(|p| p.trim_start_matches('/').to_owned()).find(|p| !p.is_empty());
-    Some(Extension { id: id.to_owned(), name: name.chars().take(60).collect(), version: text(&manifest["version"])?, page })
+    Some(Extension { id: id.to_owned(), name: name.chars().take(60).collect(), version: text(&manifest["version"])?, page, icon: icon_of(folder).is_some() })
 }
 
 /// Names can be in the files of each language, whose keys ignore case.
@@ -85,8 +118,11 @@ fn message(folder: &Path, language: &str, key: &str) -> Option<String> {
 
 /// The file of the icon nearest to what the interface shows.
 pub fn icon(folder: &Path, id: &str) -> Option<PathBuf> {
-    let place = place(folder, id);
-    let manifest = manifest(&place)?;
+    icon_of(&place(folder, id))
+}
+
+fn icon_of(place: &Path) -> Option<PathBuf> {
+    let manifest = manifest(place)?;
     let mut icons: Vec<(u32, &str)> = manifest["icons"].as_object()?.iter().filter_map(|(size, file)| Some((size.parse().ok()?, file.as_str()?))).collect();
     icons.sort_by_key(|(size, _)| size.abs_diff(48));
     let file = place.join(icons.first()?.1.trim_start_matches('/')).canonicalize().ok()?;
@@ -121,8 +157,11 @@ pub async fn download(folder: PathBuf, id: String, update: bool) -> Option<Exten
     }).await.ok()?
 }
 
-/// Whether the store has another version.
-pub async fn outdated(extension: &Extension) -> bool {
+/// Whether the store has another version, that is not already waiting for the next start.
+pub async fn outdated(folder: &Path, extension: &Extension) -> bool {
+    if waiting(folder, &extension.id).exists() {
+        return false;
+    }
     let request = reqwest::Client::new().get(address("updatecheck", &extension.id)).timeout(Duration::from_secs(20));
     let Ok(answer) = request.send().await else { return false };
     let text = answer.text().await.unwrap_or_default();
@@ -269,7 +308,7 @@ mod tests {
         ]);
         let to = place(&folder, &id);
         unpack(&file, &id, &to).unwrap();
-        assert_eq!(read(&to, &id), Some(Extension { id: id.clone(), name: "Notes".into(), version: "1.2".into(), page: Some("popup.html".into()) }));
+        assert_eq!(read(&to, &id), Some(Extension { id: id.clone(), name: "Notes".into(), version: "1.2".into(), page: Some("popup.html".into()), icon: true }));
         assert_eq!(manifest(&to).unwrap()["key"], STANDARD.encode(key));
         assert!(!to.join("_metadata").exists() && icon(&folder, &id).is_some_and(|i| i.ends_with("b.png")));
         assert!(unpack(&file, "nngceckbapebfimnlniiiahkandclblb", &to).is_none());
@@ -287,8 +326,8 @@ mod tests {
         let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
         let extension = tauri::async_runtime::block_on(download(folder.clone(), id.into(), false)).unwrap();
         assert_eq!((extension.name.as_str(), extension.page.is_some()), ("Dark Reader", true));
-        assert!(!tauri::async_runtime::block_on(outdated(&extension)));
-        assert!(tauri::async_runtime::block_on(outdated(&Extension { version: "1.0".into(), ..extension })));
+        assert!(!tauri::async_runtime::block_on(outdated(&folder, &extension)));
+        assert!(tauri::async_runtime::block_on(outdated(&folder, &Extension { version: "1.0".into(), ..extension })));
         assert!(icon(&folder, id).is_some());
         let _ = fs::remove_dir_all(folder);
     }

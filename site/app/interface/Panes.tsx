@@ -3,6 +3,7 @@ import { AccountIcon, Icon } from './icons.tsx'
 import { send, useShared } from './state.ts'
 import { GAP, PANE_BAR, SIDEBAR_CLOSED, SIDEBAR_OPEN, clampRatio, paneRects, viewRect, type Rect } from '../shared/geometry.ts'
 import { hostOf, normalizeUrl } from '../shared/url.ts'
+import { listed } from '../shared/workspace.ts'
 import type { Account, Tab } from '../shared/types.ts'
 
 const place = (r: Rect) => ({ left: r.x, top: r.y, width: r.width, height: r.height })
@@ -107,7 +108,7 @@ function EmptyPane({ index }: { index: number }) {
     <div className="pane-empty">
       <p>{t('paneEmpty')}</p>
       <div className="pane-choices">
-        {state.accounts.map((account) => (
+        {state.accounts.filter((account) => listed(state, account.id)).map((account) => (
           <button key={account.id} onClick={() => pick(account.id)}>
             <AccountIcon account={account} size={30} /><span>{account.name}</span>
           </button>

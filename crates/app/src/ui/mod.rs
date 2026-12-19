@@ -400,7 +400,7 @@ fn pane_bar(state: &State, tab: &Tab, account: &Account) -> Markup {
                 @for extension in state.extensions.iter().filter(|e| e.page.is_some()).take(4) {
                     button.tool title=(fill(t.extension_open, "name", &extension.name)) aria-label=(fill(t.extension_open, "name", &extension.name))
                         data-do=(json(&Command::OpenExtension { id: extension.id.clone() })) {
-                        img src=(pictures::extension_address(&extension.id)) alt="" width="18" height="18";
+                        (extension_icon(extension, 18))
                     }
                 }
                 (translate_button(state, tab))
@@ -415,6 +415,10 @@ fn pane_bar(state: &State, tab: &Tab, account: &Account) -> Markup {
             (tool("more", &account.name, &Command::AccountMenu { account: account.id.clone(), tab: Some(id()) }))
         }
     }
+}
+
+fn extension_icon(extension: &extensions::Extension, size: u32) -> Markup {
+    html! { @if extension.icon { img src=(pictures::extension_address(&extension.id)) alt="" width=(size) height=(size); } @else { (icon("puzzle")) } }
 }
 
 /// Translates the page, says how far it is, then brings the original back.
@@ -586,7 +590,9 @@ fn file_name(path: &str) -> String {
 fn markdown(text: &str) -> Markup {
     use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html::push_html};
     let mut address = None;
-    let events = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).filter_map(|event| match event {
+    // While an answer is being written, its last bold words are not closed yet.
+    let closed = if text.matches("**").count() % 2 == 1 { format!("{}**", text.trim_end()) } else { text.to_owned() };
+    let events = Parser::new_ext(&closed, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).filter_map(|event| match event {
         Event::Html(html) | Event::InlineHtml(html) => Some(Event::Text(html)),
         // Links are shown with their address, for the user to open on purpose.
         Event::Start(Tag::Link { dest_url, .. }) => {
@@ -611,6 +617,7 @@ mod tests {
     fn answers_cannot_put_code_in_the_interface() {
         let html = markdown("Hi **you** <img src=x onerror=alert(1)>\n\n<script>alert(1)</script>\n\n![x](https://a.b/c.png) [here](javascript:alert(1))").into_string();
         assert!(html.contains("<strong>you</strong>") && html.contains("here (javascript:alert(1))"));
+        assert!(markdown("- a **bo").into_string().contains("<strong>bo</strong>"));
         assert!(!html.contains("<img") && !html.contains("<script") && !html.contains("<a "), "{html}");
     }
 }

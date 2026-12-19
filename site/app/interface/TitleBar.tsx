@@ -2,6 +2,7 @@ import { useRef, useState, type PointerEvent } from 'react'
 import { AccountIcon, Icon, PanesIcon } from './icons.tsx'
 import { send, useShared } from './state.ts'
 import { bareTitle } from '../shared/url.ts'
+import { listed } from '../shared/workspace.ts'
 import type { PaneCount, Tab } from '../shared/types.ts'
 
 const DRAG_THRESHOLD = 6
@@ -55,7 +56,7 @@ function TabStrip() {
   const strip = useRef<HTMLDivElement>(null)
   const start = useRef<{ x: number; pitch: number; index: number } | null>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
-  const { tabs } = state
+  const tabs = state.tabs.filter((tab) => listed(state, tab.accountId))
 
   const down = (event: PointerEvent<HTMLDivElement>, tab: Tab, index: number) => {
     if (event.button !== 0 || (event.target as Element).closest('.tab-close')) return

@@ -158,6 +158,8 @@ jobs:
           node tests/blocker.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe"
           if ($LASTEXITCODE) { exit 1 }
           node tests/pages.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
+          if ($LASTEXITCODE) { exit 1 }
+          node tests/features.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
       - name: Check the signatures, also of the app once installed
         if: env.WINDOWS_SIGNING == 'true'
         shell: pwsh

@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "multabs"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "adblock",
  "anthropic",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "multabs-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
