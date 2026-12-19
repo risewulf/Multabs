@@ -33,6 +33,8 @@ The app is not signed yet, so your system may warn you the first time:
 - **Windows:** choose *More info*, then *Run anyway*.
 - **macOS:** open *System Settings*, *Privacy & Security*, then *Open Anyway*.
 
+What the app sends and to whom is in the [privacy policy](docs/privacy.md).
+
 ## Shortcuts
 
 On macOS, use Cmd instead of Ctrl, except to switch tabs with Ctrl+Tab.
@@ -63,6 +65,7 @@ cargo run
 | `npx @tauri-apps/cli build` | Builds the installer, from `crates/app` |
 | `node tests/restart.mjs <app>` | Checks that a built app keeps people signed in |
 | `node tests/blocker.mjs <app>` | Checks that a built app blocks ads, on Windows |
+| `node tests/pages.mjs <app>` | Checks that pages stay on screen and come back after a crash, on Windows |
 
 | Folder | What is in it |
 | --- | --- |
@@ -73,6 +76,10 @@ cargo run
 ### Add a site to the catalogue
 
 Add a line to `site/catalog-source.json`, then run `npm run catalog` in `site`. To suggest a site for everyone, [open an issue](https://github.com/risewulf/Multabs/issues).
+
+## Code signing policy
+
+The [code signing policy](docs/code-signing-policy.md) says how the Windows files will be signed, and by whom.
 
 ## Licence
 

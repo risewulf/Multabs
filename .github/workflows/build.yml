@@ -11,6 +11,11 @@ on:
         type: choice
         default: everything
         options: [everything, update]
+      sign:
+        description: Sign the Windows files with SignPath. Someone must accept each of the two requests there.
+        type: choice
+        default: 'no'
+        options: ['no', test-signing, release-signing]
 
 permissions:
   contents: read
@@ -46,6 +51,10 @@ jobs:
           - { os: macos-latest, name: mac-arm64, bundles: 'app,dmg', target: aarch64-apple-darwin }
           - { os: macos-latest, name: mac-x64, bundles: 'app,dmg', target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
+    # SignPath reads the build it signs.
+    permissions: { contents: read, actions: read }
+    env:
+      SIGN: ${{ matrix.name == 'windows-x64' && inputs.sign != 'no' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -57,8 +66,42 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with: { key: '${{ matrix.name }}' }
+      # The app is signed before it goes into the installer. The bundler normally writes in it that it comes from
+      # an installer, which would break the signature, so that is done here first.
+      - name: Build the app to sign
+        if: env.SIGN == 'true'
+        shell: bash
+        run: |
+          (cd crates/app && npx --yes @tauri-apps/cli@2 build --no-bundle)
+          node -e "
+            const fs = require('fs'), path = 'target/release/multabs.exe', app = fs.readFileSync(path)
+            const at = app.indexOf('__TAURI_BUNDLE_TYPE_VAR_UNK')
+            if (at < 0) throw new Error('the app has no place for its kind of installer')
+            app.write('__TAURI_BUNDLE_TYPE_VAR_NSS', at)
+            fs.writeFileSync(path, app)"
+          echo "VERSION=$(node -p "/^version = \"(.+)\"/m.exec(require('fs').readFileSync('Cargo.toml', 'utf8'))[1]")" >> "$GITHUB_ENV"
+      - id: app
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v7
+        with: { name: unsigned-app, path: target/release/multabs.exe, if-no-files-found: error }
+      - name: Sign the app
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: Multabs
+          signing-policy-slug: ${{ inputs.sign }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app.outputs.artifact-id }}
+          output-artifact-directory: signed
+          wait-for-completion-timeout-in-seconds: 3600
+          parameters: 'version: "${{ env.VERSION }}"'
+      - if: env.SIGN == 'true'
+        shell: bash
+        run: mv -f signed/multabs.exe target/release/multabs.exe
       # Bundling downloads tools, and a download can fail: what is compiled is kept for the next try.
-      - run: for try in 1 2 3; do npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break; [ $try = 3 ] && exit 1; sleep 10; done
+      - run: for try in 1 2 3; do npx --yes @tauri-apps/cli@2 ${{ env.SIGN == 'true' && 'bundle --no-binary-patching' || 'build' }} --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }} && break; [ $try = 3 ] && exit 1; sleep 10; done
         shell: bash
         working-directory: crates/app
       - name: Gather the installers
@@ -76,6 +119,26 @@ jobs:
             esac
           done
           ls -l files
+      - id: installer
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v7
+        with: { name: unsigned-installer, path: files/Multabs-windows-x64.exe, if-no-files-found: error }
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: Multabs
+          signing-policy-slug: ${{ inputs.sign }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          output-artifact-directory: signed
+          wait-for-completion-timeout-in-seconds: 3600
+          parameters: 'version: "${{ env.VERSION }}"'
+      - if: env.SIGN == 'true'
+        shell: bash
+        run: mv -f signed/Multabs-windows-x64.exe files/Multabs-windows-x64.exe
       # An installer that signs people out must never be published, so the installed app is tested.
       - if: runner.os == 'Windows'
         shell: pwsh
@@ -86,6 +149,18 @@ jobs:
           node tests/blocker.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe"
           if ($LASTEXITCODE) { exit 1 }
           node tests/pages.mjs "$env:LOCALAPPDATA/Multabs/multabs.exe" --expect
+      - name: Check the signatures, also of the app once installed
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          foreach ($file in 'files/Multabs-windows-x64.exe', "$env:LOCALAPPDATA/Multabs/multabs.exe") {
+            $signature = Get-AuthenticodeSignature $file
+            $about = (Get-Item $file).VersionInfo
+            "$file: $($signature.Status), $($signature.SignerCertificate.Subject), $($about.ProductName) $($about.ProductVersion)"
+            # The certificate of test-signing is not one that Windows trusts, but the file must not have changed since.
+            $bad = if ('${{ inputs.sign }}' -eq 'release-signing') { $signature.Status -ne 'Valid' } else { $signature.Status -in 'NotSigned', 'HashMismatch' }
+            if ($bad) { exit 1 }
+          }
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y ./files/Multabs-linux-amd64.deb
