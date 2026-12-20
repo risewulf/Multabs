@@ -385,7 +385,9 @@ impl Views {
                 live.webview.reparent(&window)?;
                 live.webview.show()?;
                 live.place = None;
-                if !talk {
+                if talk {
+                    let _ = window.set_focus();
+                } else {
                     let _ = live.webview.eval(MINI_ON);
                 }
             }
@@ -455,6 +457,7 @@ impl Views {
         let builder = if cfg!(target_os = "linux") { builder.initialization_script_for_all_frames(POPUP_SCRIPT) } else { builder };
         builder
         .on_new_window(move |url, features| {
+            note!("a page asks for a window: {url}, size {:?}", features.size());
             // A window with a size is a sign-in popup and must stay one; anything else is a tab.
             // Linux does not tell the size, so web/site.js leaves a mark in the address.
             let marked = cfg!(target_os = "linux")

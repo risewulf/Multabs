@@ -3,9 +3,12 @@
 //!
 //! Windows asks the app about every request. The other systems take the rules once, and refuse by themselves.
 
-use crate::{Outbox, actor::Message, platform};
-use adblock::{Engine, lists::{FilterSet, ParseOptions, RuleTypes}, request::Request};
+use crate::Outbox;
+#[cfg(not(windows))]
+use crate::{actor::Message, platform};
+use adblock::{Engine, lists::{FilterSet, ParseOptions}, request::Request};
 use multabs_core::{address, settings::Settings};
+#[cfg(not(windows))]
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::{Arc, RwLock}, time::Duration};
@@ -89,11 +92,13 @@ impl Blocker {
     }
 }
 
+/// Windows asks about each request instead.
+#[cfg(windows)]
+fn teach(_: &AppHandle, _: &Path, _: Vec<String>, _: &Outbox) {}
+
 /// WebKit compiles the rules, which takes a few seconds, and keeps the result for the next times.
+#[cfg(not(windows))]
 fn teach(app: &AppHandle, folder: &Path, lists: Vec<String>, outbox: &Outbox) {
-    if cfg!(windows) {
-        return;
-    }
     let names: Vec<String> = lists.iter().enumerate().map(|(i, text)| format!("{i}-{}", hex(&Sha256::digest(text)[..8]))).collect();
     let (place, done, app, outbox) = (folder.join("compiled"), folder.join("compiled.txt"), app.clone(), outbox.clone());
     let all = names.join("\n");
@@ -127,14 +132,16 @@ fn teach(app: &AppHandle, folder: &Path, lists: Vec<String>, outbox: &Outbox) {
     }
 }
 
+#[cfg(not(windows))]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+#[cfg(any(not(windows), test))]
 /// A list as WebKit wants it. It takes 150,000 rules at most. Hiding what is left on the page is done by `hidden`.
 fn rules(list: &str) -> String {
     let mut filters = FilterSet::new(true);
-    filters.add_filter_list(list.to_owned(), ParseOptions { rule_types: RuleTypes::NetworkOnly, ..Default::default() });
+    filters.add_filter_list(list.to_owned(), ParseOptions { rule_types: adblock::lists::RuleTypes::NetworkOnly, ..Default::default() });
     let mut rules = filters.into_content_blocking().map(|(rules, _)| rules).unwrap_or_default();
     // The exceptions come last, and the count must leave them in.
     let extra = rules.len().saturating_sub(149_000);

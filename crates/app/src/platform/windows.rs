@@ -219,3 +219,6 @@ pub fn capture(webview: &Webview, whole: bool, then: impl FnOnce(Option<Vec<u8>>
         }
     });
 }
+
+/// Not used here: every request is asked about, in refuse.rs.
+pub fn set_blocking(_: &Webview, _: bool) {}
