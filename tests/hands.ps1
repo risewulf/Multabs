@@ -13,6 +13,8 @@ public static class Win {
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static uint Front() { uint process; GetWindowThreadProcessId(GetForegroundWindow(), out process); return process; }
   public static int Count(uint wanted) {
     int count = 0;
     EnumWindows((window, data) => { uint process; GetWindowThreadProcessId(window, out process); if (process == wanted && IsWindowVisible(window)) count++; return true; }, IntPtr.Zero);
@@ -73,9 +75,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $list = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | ForEach-Object { @{ id = $_.ProcessId; line = $_.CommandLine } })
       $answer = ConvertTo-Json -Compress -InputObject $list
     }
+    'front' { $answer = [Win]::Front() }
     'count' { $answer = [Win]::Count([uint32]$word[1]) }
     'press' {
-      $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; escape = 0x1B; back = 8; plus = 0x6B }
+      $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; escape = 0x1B; back = 8; plus = 0x6B; space = 0x20; tab = 0x09 }
       [Win]::Press([byte[]]@($word[1].Split('+') | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { [int][char]$_.ToUpper() } }))
     }
     'type' { [Windows.Forms.SendKeys]::SendWait($word[1]) }

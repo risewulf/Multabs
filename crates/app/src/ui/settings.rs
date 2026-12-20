@@ -65,7 +65,7 @@ fn general(state: &State) -> Markup {
         (row(t.background, t.background_hint, switch(t.background, s.background, t.yes, t.no, Change::Background)))
         (row(t.shortcut, t.shortcut_hint, html! {
             form.keys data-on-change=(json(&Command::SetShortcut { fields: Default::default() })) {
-                input name="keys" readonly data-keys value=(s.shortcut) title=(t.shortcut_press) aria-label=(t.shortcut) placeholder=(t.shortcut_press);
+                input name="keys" readonly data-keys value=(if s.shortcut.is_empty() { String::new() } else { super::welcome::spoken(&s.shortcut, t.code == "fr") }) title=(t.shortcut_press) aria-label=(t.shortcut) placeholder=(t.shortcut_press);
                 @if !s.shortcut.is_empty() {
                     button.button type="button" data-do=(json(&Command::SetShortcut { fields: [("keys".to_owned(), String::new())].into() })) { (t.shortcut_off) }
                 }

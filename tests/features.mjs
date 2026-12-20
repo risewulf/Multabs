@@ -27,6 +27,20 @@ const site = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost')
   response.setHeader('access-control-allow-origin', '*')
   if (url.pathname === '/say') return said.push(url.searchParams.get('what')), response.end()
+  if (url.pathname === '/login') {
+    response.setHeader('content-type', 'text/html')
+    return response.end(`<title>Login</title><style>html { background: #c81e1e }</style><form action="/home" method="post"><input name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button>Go</button></form><script>
+      const say = (what) => fetch('/say?what=' + encodeURIComponent(what))
+      say('login'); document.forms[0].email.focus()
+      const filled = setInterval(() => { if (document.querySelector('[type=password]:autofill')) say('filled'), clearInterval(filled) }, 200)</script>`)
+  }
+  if (url.pathname === '/chat') {
+    response.setHeader('content-type', 'text/html')
+    return response.end(`<title>Chat</title><style>html { background: #c81e1e }</style><textarea style="position:fixed;bottom:20px;left:20px;width:300px;height:60px"></textarea><script>
+      const say = (what) => fetch('/say?what=' + encodeURIComponent(what))
+      document.querySelector('textarea').oninput = (event) => say('field:' + event.target.value)
+      const note = new Notification('Kero', { body: 'Are you there?' }); note.onclick = () => say('opened')</script>`)
+  }
   if (url.pathname === '/favicon.ico') return response.writeHead(404).end()
   said.push(`visit:${url.pathname}`)
   response.setHeader('content-type', 'text/html')
@@ -109,13 +123,13 @@ async function scene(name, { settings = {}, workspace = {}, prepare, ...rest }, 
   const see = (color) => async () => (await hand('pixel')) === color
   const heard = (what) => () => said.some((s) => s.startsWith(what))
   /** Letters to type, or keys to press together, as in "ctrl+l". */
-  const keys = async (...all) => { for (const key of all) await hand(/^\w+\+|^(enter|escape|back)$/.test(key) ? 'press' : 'type', key), await wait(400) }
+  const keys = async (...all) => { for (const key of all) await hand(/^\w+\+|^(enter|escape|back|tab)$/.test(key) ? 'press' : 'type', key), await wait(400) }
   const [width] = (await hand('size')).split('x').map(Number)
   const saved = () => JSON.parse(readFileSync(join(data, 'multabs.json'), 'utf8'))
   const windows = async () => Number(await hand('count', child.pid))
   const shot = (what) => hand('picture', join(pictures, `${name}-${what}.png`))
   try {
-    await play({ test, see, heard, keys, width, saved, windows, shot, data, until })
+    await play({ test, see, heard, keys, width, saved, windows, shot, data, until, pid: child.pid })
   } catch (error) {
     failed++
     console.log(`BAD   ${name}: ${error.message}`)
@@ -201,6 +215,69 @@ await scene('extensions', { prepare: extension }, async ({ test, see, heard, wid
 await scene('picture', { settings: { backdrop: 'own' }, workspace: { panes: [null], tabs: [] }, prepare: (data) => writeFileSync(join(data, 'backdrop'), picture([200, 30, 200])) }, async ({ test, shot }) => {
   await test("the user's picture is behind", async () => (await hand('pixel', 300, 620)) === '#c81ec8', 20_000)
   await shot('backdrop')
+})
+
+await scene('shortcut', { settings: { shortcut: 'Ctrl+Shift+Space' } }, async ({ test, see, keys, windows, pid }) => {
+  await test('the page', see(RED), 40_000)
+  const front = async () => Number(await hand('front')) === pid
+  await keys('ctrl+shift+space')
+  await test('the keys hide the window', async () => (await windows()) === 0, 5000)
+  const other = spawn('notepad.exe')
+  await test('another app is in front', async () => !(await front()), 8000)
+  await wait(1500)
+  await keys('ctrl+shift+space')
+  await test('they bring it back above the other app', async () => (await front()) && (await see(RED)()), 8000)
+  other.kill()
+})
+
+await scene('passwords', { workspace: { tabs: [{ id: 't0', accountId: 'home', url: `${home}/login`, title: '' }] } }, async ({ test, heard, keys, width, shot }) => {
+  await test('the page', heard('login'), 40_000)
+  await wait(1000)
+  await hand('click', 320, 100)
+  await keys('me', 'tab', 'Correct-Horse-42', 'enter')
+  await test('it signs in', heard('visit:/home'), 8000)
+  await wait(3000)
+  await shot('asked')
+  // "Save", in the small window of the engine.
+  await hand('click', width - 8 - 157, 84 + 257)
+  await wait(1500)
+  said.length = 0
+  await keys('ctrl+l', `${home}/login`, 'enter')
+  await test('the sign-in page again', heard('login'), 10_000)
+  await wait(800)
+  await hand('click', 600, 300)
+  await test('the password is filled in', heard('filled'), 8000)
+  await shot('filled')
+})
+
+await scene('capture', {}, async ({ test, see, keys, data, shot }) => {
+  await test('the page', see(RED), 40_000)
+  await hand('click', 600, 300)
+  await keys('ctrl+shift+s')
+  const taken = () => { try { return readFileSync(join(data, 'capture')).subarray(1, 4).toString() === 'PNG' } catch { return false } }
+  await test('a picture is taken', taken, 10_000)
+  await wait(700)
+  await shot('picture')
+  await keys('escape')
+  await test('it is gone afterwards', () => !taken(), 5000)
+})
+
+await scene('reply', { workspace: { tabs: [{ id: 't0', accountId: 'home', url: `${home}/chat`, title: '' }] } }, async ({ test, see, heard, keys, width, windows, shot }) => {
+  await test('the page', see(RED), 40_000)
+  await wait(1500)
+  const [, height] = (await hand('size')).split('x').map(Number)
+  await hand('click', 110, height - 61)
+  await wait(800)
+  await shot('list')
+  const pad = Math.min(64, Math.max(20, width / 20))
+  const before = await windows()
+  await hand('click', Math.round(228 + pad - 10 + Math.min(840, width - 236 - 2 * pad + 20) - 24), 164)
+  await test('a small window opens', async () => (await windows()) > before, 8000)
+  await test('on the conversation', heard('opened'), 5000)
+  await wait(2600)
+  await keys('hello')
+  await shot('window')
+  await test('and what is typed goes in it', heard('field:hello'), 5000)
 })
 
 shell.stdin.end()

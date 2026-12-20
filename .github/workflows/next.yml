@@ -12,6 +12,18 @@ jobs:
       - run: cargo build --locked
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: target/debug/multabs.exe }
+  test:
+    needs: windows
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { test: [features, pages, restart, blocker] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: windows }
+      - run: node tests/${{ matrix.test }}.mjs multabs.exe --expect
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: 'pictures-${{ matrix.test }}', path: pictures, if-no-files-found: ignore }
   mac:
     runs-on: macos-latest
     steps:
@@ -23,7 +35,11 @@ jobs:
       - run: |
           npx --yes @tauri-apps/cli@2 --version > /dev/null
           mkdir -p pictures
-          node tests/restart.mjs target/debug/multabs; node tests/blocker.mjs target/debug/multabs; true
+          node tests/restart.mjs target/debug/multabs; node tests/blocker.mjs target/debug/multabs
+          node mac.mjs target/debug/multabs || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: mac, path: pictures }
   clippy:
     strategy: { fail-fast: false, matrix: { os: [windows-latest, macos-latest] } }
     runs-on: ${{ matrix.os }}
