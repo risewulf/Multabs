@@ -220,8 +220,9 @@ await scene('picture', { settings: { backdrop: 'own' }, workspace: { panes: [nul
 await scene('shortcut', { settings: { shortcut: 'Ctrl+Shift+Space' } }, async ({ test, see, keys, windows, pid }) => {
   await test('the page', see(RED), 40_000)
   const front = async () => Number(await hand('front')) === pid
+  const before = await windows()
   await keys('ctrl+shift+space')
-  await test('the keys hide the window', async () => (await windows()) === 0, 5000)
+  await test('the keys hide the window', async () => (await windows()) < before && !(await front()), 5000)
   const other = spawn('notepad.exe')
   await test('another app is in front', async () => !(await front()), 8000)
   await wait(1500)

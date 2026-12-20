@@ -176,6 +176,12 @@ jobs:
         run: |
           sudo apt-get install -y ./files/Multabs-linux-amd64.deb
           dbus-run-session -- xvfb-run -a node tests/restart.mjs /usr/bin/multabs --expect
+          dbus-run-session -- xvfb-run -a node tests/blocker.mjs /usr/bin/multabs
+      - if: matrix.name == 'mac-arm64'
+        run: |
+          mkdir installed && tar -xzf files/Multabs-mac-arm64.app.tar.gz -C installed
+          node tests/restart.mjs installed/Multabs.app/Contents/MacOS/multabs --expect
+          node tests/blocker.mjs installed/Multabs.app/Contents/MacOS/multabs
       - name: Take a picture of the app on Windows
         if: runner.os == 'Windows'
         shell: pwsh
