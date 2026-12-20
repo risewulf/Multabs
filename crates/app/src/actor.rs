@@ -55,6 +55,7 @@ pub enum Message {
     AlertClicked { tab: String, page_id: u32, reply: bool },
     /// The keys that show or hide the window were pressed, in any app.
     Summon,
+    Focused(bool),
     /// The folders of cloud services, and the backups left there.
     Places(Vec<Place>, Vec<Left>),
     KeepIn(PathBuf),
@@ -156,6 +157,8 @@ pub struct Actor {
     touched: u64,
     /// The notification that was clicked while the app was locked.
     waiting: Option<(String, u32)>,
+    /// When the window stopped being the one in use.
+    left_at: Option<Instant>,
     /// When the automatic backup is written.
     keep_at: Option<Instant>,
     /// Accounts whose passwords are to be erased.
@@ -253,7 +256,7 @@ impl Actor {
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
             save_at: None, turn: 0, answering: None, asking: None, translating: HashMap::new(), clipboard: None, update: None,
-            touched: now(), waiting: None, keep_at: None, forget: saved.forget, then: None,
+            touched: now(), waiting: None, left_at: None, keep_at: None, forget: saved.forget, then: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
             actor.state.screen = Screen::Welcome(Step1::Sites);
@@ -405,7 +408,9 @@ impl Actor {
                 }
             }
             Message::Summon => {
-                if !platform::in_front(&self.window) {
+                // On Linux, taking the keys takes the keyboard from the window just before they arrive here.
+                let just_left = cfg!(target_os = "linux") && self.left_at.is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+                if !platform::in_front(&self.window) && !just_left {
                     self.raise();
                     self.focus_front();
                 } else if self.tray.is_some() {
@@ -414,6 +419,7 @@ impl Actor {
                     let _ = self.window.minimize();
                 }
             }
+            Message::Focused(on) => self.left_at = (!on).then(Instant::now),
             Message::Places(places, left) => (self.state.places, self.state.left) = (places, left),
             Message::KeepIn(folder) => {
                 self.state.keeping = Some(Keeping { folder, lost: false });

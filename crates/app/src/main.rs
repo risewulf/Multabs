@@ -111,6 +111,7 @@ fn main() {
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => Message::Resized,
                 WindowEvent::ThemeChanged(_) => Message::Redraw,
+                WindowEvent::Focused(on) if !mini => Message::Focused(*on),
                 _ => return,
             };
             let _ = window.send(message);

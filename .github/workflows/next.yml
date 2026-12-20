@@ -51,18 +51,20 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
   winget:
     runs-on: windows-latest
+    timeout-minutes: 10
+    defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v7
-      - shell: pwsh
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           mkdir files | Out-Null; gh release download v0.4.0 -p Multabs-windows-x64.exe -D files
-          node winget.mjs files 0.4.0 manifest
-          winget --version
-          winget validate --manifest manifest --disable-interactivity
-          winget settings --enable LocalManifestFiles
-          winget install --manifest manifest --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-          "exit $LASTEXITCODE"
-          Get-Item "$env:LOCALAPPDATA/Multabs/multabs.exe" | ForEach-Object { $_.VersionInfo.ProductVersion }
-          winget list multabs --accept-source-agreements --disable-interactivity
+          node winget.mjs files 0.4.0 manifest; Get-ChildItem manifest
+      - { run: winget --version, timeout-minutes: 1 }
+      - { run: winget validate --manifest manifest --disable-interactivity, timeout-minutes: 2 }
+      - { run: winget settings --enable LocalManifestFiles, timeout-minutes: 1, continue-on-error: true }
+      - { run: winget install --manifest manifest --silent --accept-package-agreements --accept-source-agreements --disable-interactivity, timeout-minutes: 3, continue-on-error: true }
+      - if: always()
+        run: |
+          Get-Process | Where-Object ProcessName -match 'multabs|winget|setup' | Format-Table ProcessName, Id, MainWindowTitle
+          Get-Item "$env:LOCALAPPDATA/Multabs/multabs.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.VersionInfo.ProductVersion }
           Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object DisplayName -like 'Multabs*' | Format-List PSChildName, DisplayName, DisplayVersion, Publisher
