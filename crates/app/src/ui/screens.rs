@@ -1,7 +1,7 @@
 //! The screens that take the place of the websites.
 
 use super::{account_icon, default_name, file_name, icon, icons::{logo, page_icon, site_icon}, json, line_of, results, settings::switch, siblings, tool};
-use crate::state::{Change, Command, Page, Picked, Shelf, State};
+use crate::{pictures, state::{Change, Command, Done, Page, Picked, Shelf, State}};
 use maud::{Markup, html};
 use multabs_core::{
     address, catalog::{self, Category, Site}, library::{self, When}, settings::clock, text::fill, workspace::{Account, GROUP_LIMIT, Tab},
@@ -232,7 +232,20 @@ pub fn library(state: &State, shelf: Shelf, query: &str) -> Markup {
     let t = state.texts;
     let searched = !query.is_empty();
     let pages: Vec<&library::Page> = match shelf {
-        Shelf::Favourites => state.library.favourites.iter().collect(),
+        Shelf::Favourites => {
+            let found = |p: &&library::Page| !searched || [&p.title, &p.folder].iter().any(|name| catalog::rank(query, name, &p.url).is_some());
+            let mut pages: Vec<_> = state.library.favourites.iter().filter(found).collect();
+            // One heading for each folder, in the order they came.
+            let mut folders: Vec<&str> = Vec::new();
+            for page in &pages {
+                if !folders.contains(&page.folder.as_str()) {
+                    folders.push(&page.folder);
+                }
+            }
+            pages.sort_by_key(|p| (!p.folder.is_empty(), folders.iter().position(|f| *f == p.folder)));
+            pages.truncate(500);
+            pages
+        }
         _ => state.library.history.iter().filter(|p| !searched || catalog::rank(query, &p.title, &p.url).is_some()).take(300).collect(),
     };
     // Each page under the day it was seen. The list goes back in time, so a name only starts once.
@@ -257,15 +270,17 @@ pub fn library(state: &State, shelf: Shelf, query: &str) -> Markup {
                     }
                 } }
             } @else {
-                @if shelf == Shelf::History && !state.library.history.is_empty() {
+                @let search = if shelf == Shelf::History { t.search_history } else { t.search_favourites };
+                @if if shelf == Shelf::History { !state.library.history.is_empty() } else { state.library.favourites.len() > 12 } {
                     form.search data-on-input=(json(&Command::SearchLibrary { fields: Default::default() })) data-form=(json(&Command::SearchLibrary { fields: Default::default() })) {
-                        (icon("search")) input name="query" value=(query) placeholder=(t.search_history) aria-label=(t.search_history) spellcheck="false" autocomplete="off" data-autofocus;
+                        (icon("search")) input name="query" value=(query) placeholder=(search) aria-label=(search) spellcheck="false" autocomplete="off" data-autofocus;
                     }
                 }
                 @if pages.is_empty() { p.hint { (if searched { t.nothing_found } else if shelf == Shelf::Favourites { t.no_favourite } else { t.no_history }) } }
                 div.list { @for (index, page) in pages.iter().enumerate() {
                     @if let Some(account) = state.workspace.account(&page.account_id) {
                         @if shelf == Shelf::History && (index == 0 || day(pages[index - 1]) != day(page)) { h2.day { (name(day(page))) } }
+                        @if shelf == Shelf::Favourites && !page.folder.is_empty() && (index == 0 || pages[index - 1].folder != page.folder) { h2.day { (page.folder) } }
                         div.line title=(page.url) {
                             button.wide data-do=(json(&Command::Visit { account: account.id.clone(), url: page.url.clone() })) {
                                 @if account.is_browser() { (page_icon(state, &page.url, 26)) } @else { (account_icon(account, 26)) }
@@ -292,13 +307,35 @@ pub fn alerts(state: &State) -> Markup {
             @if state.alerts.list.is_empty() { p.hint { (t.no_notification) } }
             div.list { @for (index, alert) in state.alerts.list.iter().enumerate() {
                 @if let Some(account) = state.workspace.account(&alert.account_id) {
-                    button.line.alert .new[!alert.read] data-do=(json(&Command::OpenAlert { index })) {
-                        (account_icon(account, 34))
-                        span { b { (alert.title) } @if !alert.body.is_empty() { span { (alert.body) } } }
-                        small { (account.name) }
+                    div.line.alert .new[!alert.read] {
+                        button.wide data-do=(json(&Command::OpenAlert { index })) {
+                            (account_icon(account, 34))
+                            span { b { (alert.title) } @if !alert.body.is_empty() { span { (alert.body) } } }
+                            small { (account.name) }
+                        }
+                        @if state.workspace.tab(&alert.tab_id).is_some() { (tool("reply", t.reply, &Command::Reply { index })) }
                     }
                 }
             } }
+        }
+    }
+}
+
+/// The picture of a page, and what can be done with it.
+pub fn capture(state: &State) -> Markup {
+    let t = state.texts;
+    html! {
+        div #capture .sheet.capture {
+            header.sheet-head {
+                div.two {
+                    button.button.primary data-do=(json(&Command::AskCapture)) { (icon("spark")) (t.capture_ask) }
+                    button.button data-do=(json(&Command::CopyCapture)) { (icon("copy")) (if state.chat.done == Some(Done::PictureCopied) { t.copied } else { t.copy }) }
+                    button.button data-do=(json(&Command::SaveCapture)) { (icon("update")) (t.save) }
+                }
+                @if let Some(notice) = &state.notice { span.notice role="status" { (notice) } }
+                (tool("close", t.close, &Command::Show { screen: Page::Panes }))
+            }
+            div.shot { img src=(pictures::capture_address(state.picture)) alt=(t.capture); }
         }
     }
 }

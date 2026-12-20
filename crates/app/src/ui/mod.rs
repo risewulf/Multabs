@@ -6,8 +6,10 @@ mod lock;
 mod panel;
 mod screens;
 mod settings;
+mod welcome;
 
 use crate::{extensions, pictures, state::{Command, Page, Picked, Screen, State, Step, WindowAction, can_answer}};
+pub use welcome::name as welcome_name;
 use icons::{account_icon, brightness, group_icon, icon, page_icon};
 use maud::{Markup, PreEscaped, html};
 use multabs_core::{
@@ -115,6 +117,8 @@ pub fn page(state: &State, models: &[String]) -> String {
                     Screen::Alerts => (screens::alerts(state)),
                     Screen::Settings(section) => (settings::page(state, models, *section)),
                     Screen::GoTo(query) => (screens::go_to(state, query)),
+                    Screen::Welcome(step) => (welcome::screen(state, *step)),
+                    Screen::Capture => (screens::capture(state)),
                 }
             }
             @if let Some(rect) = state.layout().assistant() { (panel::assistant(state, models, rect)) }
@@ -231,7 +235,7 @@ fn sidebar(state: &State) -> Markup {
             }
             div.sidebar-foot {
                 (new_version(state))
-                (foot("plus", t.add_account, Command::Catalogue { category: None }, matches!(state.screen, Screen::Add { .. }), 0))
+                (foot("plus", t.add_account, Command::Catalogue { category: None }, matches!(state.screen, Screen::Add { .. } | Screen::Welcome(_)), 0))
                 (foot("search", t.go_to_short, Command::Show { screen: Page::GoTo }, matches!(state.screen, Screen::GoTo(_)), 0))
                 (foot("books", t.library, Command::Show { screen: Page::Favourites }, matches!(state.screen, Screen::Library(..)), 0))
                 (foot(if state.silent() { "bell-off" } else { "bell" }, t.notifications, Command::Show { screen: Page::Alerts },
@@ -404,7 +408,7 @@ fn pane_bar(state: &State, tab: &Tab, account: &Account) -> Markup {
                     }
                 }
                 (translate_button(state, tab))
-                @if crate::blocker::AVAILABLE && state.settings.block_ads {
+                @if state.settings.block_ads {
                     @let allowed = state.settings.ads_allowed.contains(&address::host(&tab.url));
                     (tool(if allowed { "shield-off" } else { "shield" }, if allowed { t.ads_allowed } else { t.ads_blocked }, &Command::Shield { tab: id() }))
                 }
@@ -569,6 +573,7 @@ fn actions(state: &State) -> Vec<(&'static str, &'static str, Command)> {
     ];
     if let Some(tab) = state.workspace.focused_tab().filter(|t| !t.url.is_empty()) {
         all.push(("translate", t.translate, Command::Translate { tab: tab.id.clone() }));
+        all.push(("camera", t.capture, Command::Capture { whole: false }));
     }
     if extensions::AVAILABLE {
         all.push(("puzzle", t.extensions, Command::Configure { section: crate::state::Section::Browsing }));

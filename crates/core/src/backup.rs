@@ -107,7 +107,7 @@ mod tests {
         ws.save_space(Space { id: "s".into(), name: "Games".into(), color: "#3DBE7B".into(), accounts: vec!["a".into()], view: View::default() });
         ws.enter(Some("s"));
         ws.save_group(Group { id: "g".into(), name: "Play".into(), accounts: vec!["a".into(), "browser".into()] });
-        let page = |url: &str| Page { url: url.into(), title: "T".into(), account_id: "browser".into(), at: 1 };
+        let page = |url: &str| Page { url: url.into(), title: "T".into(), account_id: "browser".into(), at: 1, folder: String::new() };
         let mut library = Library::default();
         library.visit(page("https://private.example/"));
         library.toggle_favourite(page("https://liked.example/"));

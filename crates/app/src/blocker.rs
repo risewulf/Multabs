@@ -1,13 +1,14 @@
 //! Blocks ads and trackers with the filter lists other blockers use. The lists are downloaded by the
 //! app, not shipped with it, and kept for a few days.
 //!
-//! Only Windows lets an app refuse a request of a web view, so for now it works there only.
+//! Windows asks the app about every request. The other systems take the rules once, and refuse by themselves.
 
-use adblock::{Engine, lists::{FilterSet, ParseOptions}, request::Request};
+use crate::{Outbox, actor::Message, platform};
+use adblock::{Engine, lists::{FilterSet, ParseOptions, RuleTypes}, request::Request};
 use multabs_core::{address, settings::Settings};
+use sha2::{Digest, Sha256};
+use tauri::AppHandle;
 use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::{Arc, RwLock}, time::Duration};
-
-pub const AVAILABLE: bool = cfg!(windows);
 
 const LISTS: [(&str, &str); 3] = [
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
@@ -35,6 +36,11 @@ impl Blocker {
         let before = std::mem::replace(&mut inner.on, settings.block_ads);
         inner.allowed = settings.ads_allowed.iter().cloned().collect();
         inner.on && !before
+    }
+
+    /// Whether ads are refused on a page.
+    pub fn works_on(&self, page: &str) -> bool {
+        self.0.read().is_ok_and(|inner| inner.on && !inner.allowed.contains(&address::host(page)))
     }
 
     /// Whether a page may not load this. `kind` is the filter lists' own word for it: "script", "image"…
@@ -65,22 +71,75 @@ impl Blocker {
 
     /// Uses the lists on disk at once, then fetches those that are missing or old. To call only
     /// when the blocker is on: nothing is fetched for someone who turned it off.
-    pub fn start(&self, data: &Path) {
-        if !AVAILABLE {
-            return;
-        }
-        let (blocker, folder) = (self.clone(), data.join("filters"));
+    pub fn start(&self, data: &Path, app: &AppHandle, outbox: &Outbox) {
+        let (blocker, folder, app, outbox) = (self.clone(), data.join("filters"), app.clone(), outbox.clone());
         tauri::async_runtime::spawn(async move {
             let _ = fs::create_dir_all(&folder);
             let known = read(&folder);
             if !known.is_empty() {
                 blocker.learn(&known);
+                teach(&app, &folder, known, &outbox);
             }
             if refresh(&folder).await {
-                blocker.learn(&read(&folder));
+                let lists = read(&folder);
+                blocker.learn(&lists);
+                teach(&app, &folder, lists, &outbox);
             }
         });
     }
+}
+
+/// WebKit compiles the rules, which takes a few seconds, and keeps the result for the next times.
+fn teach(app: &AppHandle, folder: &Path, lists: Vec<String>, outbox: &Outbox) {
+    if cfg!(windows) {
+        return;
+    }
+    let names: Vec<String> = lists.iter().enumerate().map(|(i, text)| format!("{i}-{}", hex(&Sha256::digest(text)[..8]))).collect();
+    let (place, done, app, outbox) = (folder.join("compiled"), folder.join("compiled.txt"), app.clone(), outbox.clone());
+    let all = names.join("\n");
+    let ready = Message::FiltersReady;
+    let compile = {
+        let (app, place, names, outbox, done, all, ready) = (app.clone(), place.clone(), names.clone(), outbox.clone(), done.clone(), all.clone(), ready.clone());
+        move || {
+            let _ = fs::remove_dir_all(&place);
+            let _ = fs::create_dir_all(&place);
+            let rules = names.iter().cloned().zip(lists.iter().map(|text| Some(rules(text)))).collect();
+            platform::learn_filters(&app, &place, rules, move |any| {
+                if any {
+                    let _ = crate::store::write(&done, all.as_bytes());
+                    let _ = outbox.send(ready.clone());
+                }
+            });
+        }
+    };
+    if fs::read_to_string(&done).is_ok_and(|text| text == all) {
+        let compile = std::sync::Mutex::new(Some(compile));
+        let again = move |any| {
+            if any {
+                let _ = outbox.send(ready.clone());
+            } else if let Some(compile) = compile.lock().ok().and_then(|mut c| c.take()) {
+                std::thread::spawn(compile);
+            }
+        };
+        platform::learn_filters(&app, &place, names.into_iter().map(|name| (name, None)).collect(), again);
+    } else {
+        compile();
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A list as WebKit wants it. It takes 150,000 rules at most. Hiding what is left on the page is done by `hidden`.
+fn rules(list: &str) -> String {
+    let mut filters = FilterSet::new(true);
+    filters.add_filter_list(list.to_owned(), ParseOptions { rule_types: RuleTypes::NetworkOnly, ..Default::default() });
+    let mut rules = filters.into_content_blocking().map(|(rules, _)| rules).unwrap_or_default();
+    // The exceptions come last, and the count must leave them in.
+    let extra = rules.len().saturating_sub(149_000);
+    rules.drain(..extra);
+    serde_json::to_string(&rules).expect("rules are plain data")
 }
 
 fn read(folder: &Path) -> Vec<String> {
@@ -161,6 +220,16 @@ mod tests {
         assert!(!blocker.refuses(ad, "https://other.example/", "script"));
         assert!(blocker.configure(&Settings::default()), "on again: the lists are fetched");
         assert!(!blocker.configure(&Settings::default()), "still on: they are not fetched twice");
+    }
+
+    #[test]
+    fn webkit_gets_the_same_rules() {
+        let text = rules("[Adblock Plus 2.0]\n! a comment\n||ads.example^\n/banner.$image\n@@||ads.example/ok.js\nnews.example##.banner\n");
+        let all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let kinds: Vec<&str> = all.as_array().unwrap().iter().map(|r| r["action"]["type"].as_str().unwrap()).collect();
+        // The last one lets the pages themselves through.
+        assert_eq!(kinds, ["block", "block", "ignore-previous-rules", "ignore-previous-rules"]);
+        assert!(text.contains("ads") && !text.contains("css-display-none"));
     }
 
     #[test]

@@ -54,6 +54,7 @@ fn questions(state: &State) -> Markup {
     let said = match state.chat.done {
         Some(Done::PutInChat) => Some(t.put_done),
         Some(Done::CopiedForChat) => Some(t.page_copied),
+        Some(Done::PictureCopied) => Some(t.picture_put),
         _ => None,
     };
     html! {
@@ -93,7 +94,8 @@ fn conversation(state: &State) -> Markup {
             @if chat.lines.is_empty() { p.hint { (if ready { t.assistant_empty } else { t.assistant_setup }) } }
             @for (index, line) in chat.lines.iter().enumerate() {
                 @match line {
-                    Line::Question { text, page } => div.question {
+                    Line::Question { text, page, picture } => div.question {
+                        @if let Some(picture) = picture { img src={ "data:image/png;base64," (picture) } alt=""; }
                         p { (text) }
                         @if let Some(title) = page.as_deref().and_then(|p| p.lines().next()) { small { (title) } }
                     },
@@ -109,6 +111,9 @@ fn conversation(state: &State) -> Markup {
             div.quick { @for quick in Quick::ALL { button.include data-do=(json(&Command::Quick { quick })) { (quick.name(t)) } } }
         }
         form #ask .ask data-form=(json(&Command::Ask { fields: Default::default() })) data-clear {
+            @if chat.picture.is_some() {
+                span.attached { (icon("camera")) (t.picture_with) (tool("close", t.picture_drop, &Command::DropPicture)) }
+            }
             textarea name="question" rows="3" placeholder=(t.ask) aria-label=(t.ask) {}
             div {
                 span.two {

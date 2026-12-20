@@ -3,6 +3,7 @@
 pub mod address;
 pub mod alerts;
 pub mod backup;
+pub mod bookmarks;
 pub mod catalog;
 pub mod geometry;
 pub mod library;

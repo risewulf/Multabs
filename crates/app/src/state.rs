@@ -9,9 +9,9 @@ use multabs_core::{
     text::Texts,
     workspace::Workspace,
 };
-use crate::{extensions::Extension, lock::Code, translate::Progress};
+use crate::{browsers::Browser, cloud::{Left, Place}, extensions::Extension, lock::Code, translate::Progress};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Screen {
@@ -30,6 +30,20 @@ pub enum Screen {
     Alerts,
     Settings(Section),
     GoTo(String),
+    /// The first time: which sites, what to call the accounts, and the rest.
+    Welcome(Step1),
+    /// The picture of a page that was just taken.
+    Capture,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step1 { #[default] Sites, Names, Extras }
+
+/// An account chosen in the welcome, not made yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chosen {
+    pub site: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +87,16 @@ pub enum Command {
     PickForGroup { account: String },
     SaveGroup { #[serde(default)] fields: Fields },
 
+    WelcomeAdd { site: String },
+    WelcomeLess { site: String },
+    WelcomeNext { #[serde(default)] fields: Fields },
+    WelcomeBack,
+    WelcomeSkip,
+    /// A backup found in the folder of a cloud service.
+    BringBack { index: usize },
+    ImportFrom { index: usize },
+    ImportFile,
+
     /// A space, or all the accounts.
     Enter { space: Option<String> },
     /// The menu of one space, or the list of them all.
@@ -97,6 +121,11 @@ pub enum Command {
     /// Larger, smaller, or back to normal with 0.
     Zoom { tab: String, step: i8 },
     Translate { tab: String },
+    Capture { whole: bool },
+    CopyCapture,
+    SaveCapture,
+    AskCapture,
+    DropPicture,
     Visit { account: String, url: String },
     Back { tab: String },
     Forward { tab: String },
@@ -119,6 +148,8 @@ pub enum Command {
     ClearHistory,
     ShowDownload { path: String },
     OpenAlert { index: usize },
+    /// Opens the conversation in the mini window.
+    Reply { index: usize },
 
     ToggleNames,
     ToggleAssistant,
@@ -143,6 +174,11 @@ pub enum Command {
 
     LookForUpdate,
     Update,
+    SetShortcut { #[serde(default)] fields: Fields },
+    ForgetPasswords,
+    /// Keeps the backup in one of the folders found, or in another one to choose.
+    KeepBackup { index: Option<usize> },
+    StopBackup,
     SaveBackup,
     OpenBackup,
     SaveKey { #[serde(default)] fields: Fields },
@@ -213,6 +249,7 @@ pub enum Change {
     Tint(bool),
     Backdrop(Backdrop),
     LockAfter(u32),
+    SavePasswords(bool),
 }
 
 /// What is known about a tab that is awake.
@@ -226,7 +263,8 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Line {
-    Question { text: String, page: Option<String> },
+    /// The picture is the base64 of a PNG file. It is not kept with the conversation.
+    Question { text: String, page: Option<String>, #[serde(skip)] picture: Option<Arc<str>> },
     Answer { text: String, #[serde(skip)] problem: Option<Problem> },
 }
 
@@ -260,6 +298,8 @@ pub struct Chat {
     pub lines: Vec<Line>,
     pub answering: bool,
     pub include: Include,
+    /// A picture that goes with the next question.
+    pub picture: Option<Arc<str>>,
     /// What was just done, shown for a moment: the answer that was copied or put in the page, or the bar of a website.
     pub done: Option<Done>,
     /// When this conversation started, which names it.
@@ -270,7 +310,14 @@ pub struct Chat {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Done { Copied(usize), Inserted(usize), PutInChat, CopiedForChat }
+pub enum Done { Copied(usize), Inserted(usize), PutInChat, CopiedForChat, PictureCopied }
+
+/// The backup that keeps itself up to date.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keeping {
+    pub folder: PathBuf,
+    pub lost: bool,
+}
 
 /// Looking for a text in the page in front.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -322,6 +369,15 @@ pub struct State {
     pub picture: u64,
     pub extensions: Vec<Extension>,
     pub adding: bool,
+    pub chosen: Vec<Chosen>,
+    /// The other browsers of this computer.
+    pub browsers: Vec<Browser>,
+    /// The folders that follow the user, and the backups left there.
+    pub places: Vec<Place>,
+    pub left: Vec<Left>,
+    pub keeping: Option<Keeping>,
+    /// The mini window shows a conversation to reply to, not a video.
+    pub talk: bool,
 }
 
 /// An answer can come from the app itself, not only on a website.

@@ -12,6 +12,10 @@ pub struct Saved {
     pub library: Library,
     pub bounds: Option<Bounds>,
     pub code: Option<crate::lock::Code>,
+    /// Where the backup keeps itself up to date. Not a setting: another computer has other folders.
+    pub keep_in: Option<PathBuf>,
+    /// Accounts whose passwords are still to be erased: the engine only does it for those that are open.
+    pub forget: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,7 +29,7 @@ pub struct Bounds {
 const NAME: &str = "multabs.json";
 const ERASE: &str = "erase-everything";
 /// What holds something of the user. Nothing else is ever erased.
-const OURS: [&str; 10] = [NAME, "multabs.broken.json", "sessions", "web", "icons", "chats", "backdrop", "extensions", "crashes.txt", "EBWebView"];
+const OURS: [&str; 11] = [NAME, "capture", "multabs.broken.json", "sessions", "web", "icons", "chats", "backdrop", "extensions", "crashes.txt", "EBWebView"];
 
 /// Writes a file in full or not at all, readable by its owner only.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {

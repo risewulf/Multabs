@@ -105,6 +105,19 @@ for (const type of ['pointermove', 'keydown', 'wheel']) addEventListener(type, (
   send({ do: 'touch' })
 }, { passive: true })
 
+// Keys for the whole computer: pressed here once, then read by the app. Letters by what is written on them.
+addEventListener('keydown', (event) => {
+  const { target, key, code } = event
+  if (!target.matches?.('[data-keys]') || key === 'Tab') return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (key === 'Escape') return target.blur()
+  const last = /^[a-z]$/i.test(key) ? key.toUpperCase() : /^(Digit|Numpad)(\d)$/.exec(code)?.[2] ?? (/^F\d+$|^(Space|Home|End|Insert|PageUp|PageDown)$/.test(code) ? code : null)
+  if (!last) return
+  const held = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Super'].filter(Boolean)
+  send({ ...parse(target.form, 'onChange'), fields: { keys: [...held, last].join('+') } })
+}, true)
+
 addEventListener('keydown', (event) => {
   const { target, key } = event
   if (key === 'Escape') {

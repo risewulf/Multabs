@@ -32,19 +32,33 @@ const ASSISTANT_SCRIPT: &str = concat!(
       window.__TAURI_INTERNALS__?.invoke('site_message', { message: { kind: 'key', name: 'touch' } }).catch(() => {})
     }, { capture: true, passive: true })"#, "\n})()",
 );
+/// The mark that web/site.js leaves in the address of a sign-in window, and what takes it out before the page sees it.
+const POPUP: &str = "multabs-popup";
+const UNMARK: &str = "if (location.hash === '#multabs-popup') try { history.replaceState(history.state, '', location.href.split('#')[0]) } catch {}";
 /// Storage of the assistant's websites, apart from every account.
 const ASSISTANT_PROFILE: &str = "assistant";
+/// Sign-in buttons are often in a frame of their own, so this one goes in all of them.
+const POPUP_SCRIPT: &str = include_str!("../web/popup.js");
+/// Where such a frame sends people on Linux, when the address already says something after "#".
+const SIGN_IN: [(&str, &str); 6] = [
+    ("accounts.google.com", "/"), ("appleid.apple.com", "/auth"), ("login.microsoftonline.com", "/"), ("login.live.com", "/"), ("www.facebook.com", "/dialog"), ("github.com", "/login/oauth"),
+];
 
 struct Live {
     webview: Webview,
     account: String,
     muted: bool,
     zoom: u16,
+    /// The filters in use, by their number, or 0.
+    blocking: u32,
     place: Option<Rect>,
     hidden_since: Option<Instant>,
 }
 
 const MINI: (f64, f64) = (480.0, 270.0);
+/// Higher for a conversation, and shown smaller so that a chat and its list both fit.
+const TALK: (f64, f64) = (520.0, 620.0);
+const TALK_ZOOM: u16 = 75;
 /// In the mini window the video fills everything. Its parents must not trap it, so they lose what would.
 const MINI_ON: &str = r#"(() => {
   const size = (v) => v.clientWidth * v.clientHeight
@@ -70,6 +84,7 @@ const MINI_OFF: &str = "window.__multabsMini?.()";
 
 struct Mini {
     tab: String,
+    talk: bool,
     window: Window,
 }
 
@@ -98,6 +113,8 @@ pub struct Views {
     /// Extensions that changed on disk since then, and those to take away.
     /// Where the assistant's website opens, when not on its first page.
     question: Option<Url>,
+    /// Goes up each time WebKit has new filters. 0 until the first ones.
+    pub filters: u32,
     pub updated: Vec<String>,
     pub removed: Vec<String>,
 }
@@ -109,7 +126,7 @@ impl Views {
     pub fn new(app: AppHandle, window: Window, outbox: Outbox, blocker: Blocker, folder: PathBuf) -> Self {
         Self {
             app, window, outbox, live: HashMap::new(), assistant: None, mini: None, blocker, age: 0, crashes: Vec::new(), wake: Vec::new(),
-            folder, equipped: HashSet::new(), question: None, updated: Vec::new(), removed: Vec::new(),
+            folder, equipped: HashSet::new(), question: None, filters: 0, updated: Vec::new(), removed: Vec::new(),
         }
     }
 
@@ -162,15 +179,45 @@ impl Views {
                 platform::set_muted(&live.webview, muted);
                 live.muted = muted;
             }
-            let zoom = state.workspace.tab(id).map_or(100, |t| state.library.zoom_of(&address::host(&t.url)));
+            let talking = self.mini.as_ref().is_some_and(|m| m.talk && m.tab == *id);
+            let zoom = if talking { TALK_ZOOM } else { state.workspace.tab(id).map_or(100, |t| state.library.zoom_of(&address::host(&t.url))) };
             if zoom != live.zoom {
                 let _ = live.webview.set_zoom(f64::from(zoom) / 100.0);
                 live.zoom = zoom;
             }
         }
+        self.block(state);
         self.sync_assistant(state, sessions);
         state.status.retain(|id, _| self.live.contains_key(id));
         state.stopped.retain(|id| state.workspace.tab(id).is_some());
+    }
+
+    /// Turns the filters of WebKit on or off for each page. Windows asks about each request instead.
+    pub fn block(&mut self, state: &State) {
+        if cfg!(windows) {
+            return;
+        }
+        for (id, live) in &mut self.live {
+            let wanted = if state.workspace.tab(id).is_some_and(|t| self.blocker.works_on(&t.url)) { self.filters } else { 0 };
+            if wanted != live.blocking {
+                platform::set_blocking(&live.webview, wanted > 0);
+                live.blocking = wanted;
+            }
+        }
+    }
+
+    pub fn remember_passwords(&self, on: bool) {
+        self.live.values().for_each(|live| platform::remember_passwords(&live.webview, on));
+    }
+
+    /// Erases the passwords of these accounts. Those that are not open stay in the list, for later.
+    pub fn forget_passwords(&self, accounts: &mut Vec<String>) {
+        for (account, webview) in self.one_each() {
+            if accounts.iter().any(|a| a == account) {
+                platform::forget_passwords(webview);
+                accounts.retain(|a| a != account);
+            }
+        }
     }
 
     /// Brings back what died. A page that keeps dying is left alone until the user reloads it.
@@ -257,6 +304,9 @@ impl Views {
             let add: Vec<_> = state.extensions.iter().map(|e| (e.id.clone(), extensions::place(&self.folder, &e.id), self.updated.contains(&e.id))).collect();
             platform::equip(webview, add, self.removed.clone());
         }
+        if let Some(webview) = webview.as_ref().filter(|_| state.settings.save_passwords) {
+            platform::remember_passwords(webview, true);
+        }
         let Some(webview) = webview else {
             // The next try puts the saved session back again.
             if !self.live.values().any(|other| other.account == account) {
@@ -274,7 +324,7 @@ impl Views {
                 }
             });
         }
-        self.live.insert(id.to_owned(), Live { webview, account, muted: false, zoom: 100, place: None, hidden_since: None });
+        self.live.insert(id.to_owned(), Live { webview, account, muted: false, zoom: 100, blocking: 0, place: None, hidden_since: None });
         state.status.insert(id.to_owned(), crate::state::Status { loading: true, back: false, forward: false });
         Some(())
     }
@@ -290,7 +340,8 @@ impl Views {
     /// Moves a page to the mini window or back. The page is the same one, so a video keeps playing.
     fn sync_mini(&mut self, state: &mut State, sessions: &mut Sessions) {
         state.mini = state.mini.take().filter(|id| !state.locked && state.workspace.tab(id).is_some_and(|t| !t.url.is_empty()));
-        if self.mini.as_ref().map(|m| &m.tab) == state.mini.as_ref() {
+        state.talk &= state.mini.is_some();
+        if self.mini.as_ref().map(|m| (&m.tab, m.talk)) == state.mini.as_ref().map(|tab| (tab, state.talk)) {
             return;
         }
         if let Some(mini) = self.mini.take() {
@@ -310,9 +361,10 @@ impl Views {
             return;
         }
         let title = state.workspace.tab(&tab).map_or_else(String::new, |t| multabs_core::address::bare_title(&t.title).to_owned());
+        let (talk, size) = (state.talk, if state.talk { TALK } else { MINI });
         let window = WindowBuilder::new(&self.app, "mini")
             .title(if title.is_empty() { "Multabs" } else { &title })
-            .inner_size(MINI.0, MINI.1)
+            .inner_size(size.0, size.1)
             .min_inner_size(240.0, 135.0)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -321,9 +373,9 @@ impl Views {
         let moved = window.and_then(|window| {
             // In the corner, where it covers the least.
             if let Ok(Some(screen)) = self.window.current_monitor() {
-                let (area, scale, size) = (screen.work_area(), screen.scale_factor(), window.outer_size()?);
+                let (area, scale, outer) = (screen.work_area(), screen.scale_factor(), window.outer_size()?);
                 // Some systems do not know the size of a window that is not on screen yet.
-                let (width, height) = (size.width.max((MINI.0 * scale) as u32), size.height.max((MINI.1 * scale) as u32));
+                let (width, height) = (outer.width.max((size.0 * scale) as u32), outer.height.max((size.1 * scale) as u32));
                 let edge = (16.0 * scale) as i32;
                 let x = area.position.x + area.size.width as i32 - width as i32 - edge;
                 let y = area.position.y + area.size.height as i32 - height as i32 - edge;
@@ -333,12 +385,14 @@ impl Views {
                 live.webview.reparent(&window)?;
                 live.webview.show()?;
                 live.place = None;
-                let _ = live.webview.eval(MINI_ON);
+                if !talk {
+                    let _ = live.webview.eval(MINI_ON);
+                }
             }
             Ok(window)
         });
         match moved {
-            Ok(window) => self.mini = Some(Mini { tab, window }),
+            Ok(window) => self.mini = Some(Mini { tab, talk, window }),
             Err(error) => {
                 note!("no mini window: {error}");
                 state.mini = None;
@@ -398,10 +452,14 @@ impl Views {
     /// Sign-in popups open as windows that share the page's storage. Other links go to `tab`.
     fn popups(&self, builder: WebviewBuilder<tauri::Wry>, account: &str, tab: impl Fn(String) + Send + 'static) -> WebviewBuilder<tauri::Wry> {
         let (app, outbox, profile) = (self.app.clone(), self.outbox.clone(), crate::sessions::profile(account));
+        let builder = if cfg!(target_os = "linux") { builder.initialization_script_for_all_frames(POPUP_SCRIPT) } else { builder };
         builder
         .on_new_window(move |url, features| {
             // A window with a size is a sign-in popup and must stay one; anything else is a tab.
-            if features.size().is_none() && features.position().is_none() {
+            // Linux does not tell the size, so web/site.js leaves a mark in the address.
+            let marked = cfg!(target_os = "linux")
+                && (url.fragment() == Some(POPUP) || SIGN_IN.iter().any(|(host, path)| url.host_str() == Some(host) && url.path().starts_with(path)));
+            if features.size().is_none() && features.position().is_none() && !marked {
                 if matches!(url.scheme(), "http" | "https") {
                     tab(url.to_string());
                 }
@@ -411,7 +469,9 @@ impl Views {
             let label = format!("popup-{}", COUNT.fetch_add(1, Ordering::Relaxed));
             let blank = WebviewUrl::External(Url::parse("about:blank").expect("valid"));
             let popup = WebviewWindowBuilder::new(&app, &label, blank)
+                .initialization_script(UNMARK)
                 .window_features(features)
+                .inner_size(520.0, 680.0)
                 .title(url.host_str().unwrap_or("Multabs"))
                 .on_document_title_changed(|window, title| {
                     let _ = window.set_title(&title);

@@ -19,6 +19,10 @@ pub fn backdrop_address(version: u64) -> String {
     format!("{BASE}backdrop?{version}")
 }
 
+pub fn capture_address(version: u64) -> String {
+    format!("{BASE}capture?{version}")
+}
+
 pub fn icon_address(host: &str) -> String {
     format!("{BASE}icon/{host}")
 }
@@ -36,7 +40,7 @@ pub fn serve(context: UriSchemeContext<'_, tauri::Wry>, request: Request<Vec<u8>
     let folder = &context.app_handle().state::<Folder>().0;
     let path = request.uri().path().trim_start_matches('/');
     let file = match path.split_once('/') {
-        None if path == "backdrop" => folder.join("backdrop"),
+        None if path == "backdrop" || path == "capture" => folder.join(path),
         Some(("icon", host)) if plain(host) => icon_file(folder, host),
         Some(("extension", id)) if plain(id) => match crate::extensions::icon(folder, id) {
             Some(file) => file,

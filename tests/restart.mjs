@@ -15,19 +15,20 @@ async function site() {
   const seen = {}
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost')
-    if (url.pathname === '/storage') seen.storage = url.searchParams.get('kept') === 'true'
+    if (url.pathname === '/storage') Object.assign(seen, { storage: url.searchParams.get('kept') === 'true', readable: url.searchParams.get('readable') === 'true' })
     if (url.pathname !== '/') return response.writeHead(url.pathname === '/storage' ? 204 : 404).end()
     const cookies = request.headers.cookie ?? ''
     seen.lasting = cookies.includes('lasting=1')
     seen.session = cookies.includes('session=1')
     response.writeHead(200, {
       'content-type': 'text/html',
-      'set-cookie': ['lasting=1; Max-Age=999999; Path=/; HttpOnly', 'session=1; Path=/; HttpOnly; SameSite=Lax'],
+      'set-cookie': ['lasting=1; Max-Age=999999; Path=/; HttpOnly', 'session=1; Path=/; HttpOnly; SameSite=Lax', ...(cookies.includes('readable=1') ? [] : ['readable=1; Path=/'])],
     })
     response.end(`<title>Restart</title><script>
       const kept = localStorage.getItem('token') === '1'
       localStorage.setItem('token', '1')
-      fetch('/storage?kept=' + kept)
+      // Many sites read one of their own cookies to protect what people send.
+      fetch('/storage?kept=' + kept + '&readable=' + document.cookie.includes('readable=1'))
     </script>`)
   })
   await new Promise((done) => server.listen(0, done))
@@ -72,8 +73,8 @@ async function check(how, uptime) {
   await stop(second, 'killed')
   server.close()
   rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
-  const good = opened && closed && kept.lasting && kept.session && kept.storage
-  console.log(`${good ? 'ok  ' : 'LOST'} ${how} after ${uptime} ms: opened=${opened} exited=${closed} lasting=${kept.lasting} session=${kept.session} storage=${kept.storage}`)
+  const good = opened && closed && kept.lasting && kept.session && kept.storage && kept.readable
+  console.log(`${good ? 'ok  ' : 'LOST'} ${how} after ${uptime} ms: opened=${opened} exited=${closed} lasting=${kept.lasting} session=${kept.session} storage=${kept.storage} readable=${kept.readable}`)
   return good
 }
 

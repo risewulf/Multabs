@@ -5,7 +5,7 @@ use crate::{extensions, pictures, state::{Change, Command, Page, Section, State}
 use maud::{Markup, html};
 use multabs_core::{
     address::Engine, catalog,
-    settings::{Backdrop, Language, Provider, Theme, clock},
+    settings::{Backdrop, Language, Provider, Theme, clock}, text::fill,
 };
 
 /// Two buttons, yes and no.
@@ -63,6 +63,14 @@ fn general(state: &State) -> Markup {
         (row(t.language, "", choice(t.language, &[language(t.automatic, Language::System), language("Français", Language::Fr), language("English", Language::En)])))
         (row(t.start_with_system, "", switch(t.start_with_system, state.autostart, t.yes, t.no, Change::Autostart)))
         (row(t.background, t.background_hint, switch(t.background, s.background, t.yes, t.no, Change::Background)))
+        (row(t.shortcut, t.shortcut_hint, html! {
+            form.keys data-on-change=(json(&Command::SetShortcut { fields: Default::default() })) {
+                input name="keys" readonly data-keys value=(s.shortcut) title=(t.shortcut_press) aria-label=(t.shortcut) placeholder=(t.shortcut_press);
+                @if !s.shortcut.is_empty() {
+                    button.button type="button" data-do=(json(&Command::SetShortcut { fields: [("keys".to_owned(), String::new())].into() })) { (t.shortcut_off) }
+                }
+            }
+        }))
         (row(t.quiet_hours, t.quiet_hours_hint, html! {
             div.two {
                 @if s.quiet_hours {
@@ -85,6 +93,17 @@ fn general(state: &State) -> Markup {
         }
         (row(t.backup_row, t.backup_hint, html! {
             div.two { button.button data-do=(json(&Command::SaveBackup)) { (t.backup_save) } button.button data-do=(json(&Command::OpenBackup)) { (t.backup_open) } }
+        }))
+        @let hint = match &state.keeping {
+            Some(k) => fill(if k.lost { t.keep_backup_lost } else { t.keep_backup_in }, "folder", k.folder.display()),
+            None => t.keep_backup_hint.to_owned(),
+        };
+        (row(t.keep_backup, &hint, html! {
+            div.two {
+                @if state.keeping.is_some() { button.button data-do=(json(&Command::StopBackup)) { (t.lock_off) } }
+                @else { @for (index, place) in state.places.iter().enumerate() { button.button data-do=(json(&Command::KeepBackup { index: Some(index) })) { (place.name) } } }
+                button.button data-do=(json(&Command::KeepBackup { index: None })) { (t.choose_folder) }
+            }
         }))
     }
 }
@@ -126,12 +145,32 @@ fn look(state: &State) -> Markup {
     }
 }
 
+/// The bookmarks of the other browsers. None of their files is read before a click.
+pub fn import(state: &State) -> Markup {
+    let t = state.texts;
+    row(t.import, t.import_hint, html! {
+        div.two {
+            @for (index, browser) in state.browsers.iter().enumerate() { button.button data-do=(json(&Command::ImportFrom { index })) { (browser.name) } }
+            button.button data-do=(json(&Command::ImportFile)) { (t.import_file) }
+        }
+    })
+}
+
 fn browsing(state: &State) -> Markup {
     let (t, s) = (state.texts, &state.settings);
     html! {
         (row(t.engine, "", choice(t.engine, &Engine::ALL.map(|e| (e.name(), Change::Engine(e), s.engine == e)))))
         (row(t.keep_history, "", switch(t.keep_history, s.keep_history, t.yes, t.no, Change::KeepHistory)))
-        @if crate::blocker::AVAILABLE { (row(t.blocker, t.blocker_hint, switch(t.blocker, s.block_ads, t.yes, t.no, Change::BlockAds))) }
+        (row(t.blocker, t.blocker_hint, switch(t.blocker, s.block_ads, t.yes, t.no, Change::BlockAds)))
+        @if cfg!(windows) {
+            (row(t.passwords, t.passwords_hint, html! {
+                div.two {
+                    button.button data-do=(json(&Command::ForgetPasswords)) { (t.passwords_forget) }
+                    (switch(t.passwords, s.save_passwords, t.yes, t.no, Change::SavePasswords))
+                }
+            }))
+        }
+        (import(state))
         @if extensions::AVAILABLE {
             (row(t.extensions, t.extensions_hint, html! {
                 button.button data-do=(json(&Command::Visit { account: multabs_core::workspace::BROWSER.into(), url: extensions::STORE.into() })) { (t.store) }

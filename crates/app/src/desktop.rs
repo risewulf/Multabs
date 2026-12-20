@@ -6,43 +6,50 @@ use tauri::{AppHandle, Window, image::Image, menu::{CheckMenuItem, Menu, MenuIte
 
 /// Shows a notification. A click brings the message back with the tab and the page's own number.
 /// While the app is locked, `hidden` is shown in place of what it says.
-pub fn notify(app: &AppHandle, alert: &Alert, hidden: Option<&str>, account: &str, outbox: Outbox) {
-    let clicked = Message::AlertClicked { tab: alert.tab_id.clone(), page_id: alert.page_id };
+pub fn notify(app: &AppHandle, alert: &Alert, hidden: Option<&str>, reply: &str, account: &str, outbox: Outbox) {
+    let (tab, page_id) = (alert.tab_id.clone(), alert.page_id);
+    // Behind the lock there is nothing to reply to.
+    let reply = hidden.is_none().then(|| reply.to_owned());
     let (title, body) = hidden.map_or_else(|| (alert.title.clone(), alert.body.clone()), |text| (text.to_owned(), String::new()));
     let account = account.to_owned();
     let name = app.config().identifier.clone();
-    std::thread::spawn(move || show(&name, &title, &body, &account, move || drop(outbox.send(clicked.clone()))));
+    std::thread::spawn(move || show(&name, &title, &body, &account, reply.as_deref(), move |reply| drop(outbox.send(Message::AlertClicked { tab: tab.clone(), page_id, reply }))));
 }
 
 #[cfg(windows)]
-fn show(app: &str, title: &str, body: &str, account: &str, clicked: impl Fn() + Send + 'static) {
+fn show(app: &str, title: &str, body: &str, account: &str, reply: Option<&str>, clicked: impl Fn(bool) + Send + 'static) {
     use tauri_winrt_notification::Toast;
-    let toast = |id: &str, clicked: Box<dyn Fn() + Send>| {
-        Toast::new(id).title(title).text1(body).text2(account).on_activated(move |_| {
-            clicked();
+    let toast = |id: &str, clicked: Box<dyn Fn(bool) + Send>| {
+        let toast = Toast::new(id).title(title).text1(body).text2(account);
+        let toast = if let Some(reply) = reply { toast.add_button(reply, "reply") } else { toast };
+        toast.on_activated(move |action| {
+            clicked(action.as_deref() == Some("reply"));
             Ok(())
         }).show()
     };
     // Windows only accepts the app's name once it is installed.
     if toast(app, Box::new(clicked)).is_err() {
-        let _ = toast(Toast::POWERSHELL_APP_ID, Box::new(|| ()));
+        let _ = toast(Toast::POWERSHELL_APP_ID, Box::new(|_| ()));
     }
 }
 
 #[cfg(not(windows))]
-fn show(_app: &str, title: &str, body: &str, account: &str, clicked: impl Fn() + Send + 'static) {
+fn show(_app: &str, title: &str, body: &str, account: &str, reply: Option<&str>, clicked: impl Fn(bool) + Send + 'static) {
     let mut note = notify_rust::Notification::new();
     note.appname("Multabs").summary(title).body(&if body.is_empty() { account.to_owned() } else { format!("{body}\n{account}") });
     #[cfg(target_os = "linux")]
     {
         note.action("default", "default");
+        if let Some(reply) = reply {
+            note.action("reply", reply);
+        }
         if let Ok(handle) = note.show() {
-            handle.wait_for_action(|action| if action == "default" { clicked() });
+            handle.wait_for_action(|action| if matches!(action, "default" | "reply") { clicked(action == "reply") });
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (note.show(), clicked);
+        let _ = (note.show(), reply, clicked);
     }
 }
 
@@ -89,6 +96,10 @@ pub fn account_menu(app: &AppHandle, window: &Window, state: &State, account: &s
         let there = state.mini.as_deref() == Some(tab);
         let pinned = state.workspace.tab(tab).is_some_and(|t| t.pinned);
         menu.append(&item("mini", if there { t.mini_back } else { t.mini })?)?;
+        menu.append(&item("capture", t.capture)?)?;
+        if crate::platform::WHOLE_PAGE {
+            menu.append(&item("capture-whole", t.capture_whole)?)?;
+        }
         menu.append(&item("pin", if pinned { t.unpin } else { t.pin })?)?;
         let others = Submenu::new(app, t.open_with, state.workspace.accounts.len() > 1)?;
         for other in state.workspace.accounts.iter().filter(|a| a.id != account.id) {

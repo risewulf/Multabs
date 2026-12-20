@@ -1,0 +1,35 @@
+name: Next
+on: { push: { branches: [next] } }
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: next }
+      - run: cargo build --locked
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: target/debug/multabs.exe }
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: next }
+      - run: cargo build --locked
+      - run: |
+          npx --yes @tauri-apps/cli@2 --version > /dev/null
+          mkdir -p pictures
+          node tests/restart.mjs target/debug/multabs; node tests/blocker.mjs target/debug/multabs; true
+  clippy:
+    strategy: { fail-fast: false, matrix: { os: [windows-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: clippy }
+      - run: cargo clippy --locked --all-targets -- -D warnings

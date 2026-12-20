@@ -103,6 +103,10 @@ pub struct Settings {
     pub backdrop: Backdrop,
     /// Minutes without a touch before the app asks for its code. 0 asks only when it opens.
     pub lock_after: u32,
+    /// Keys that show or hide the window from anywhere, such as "Ctrl+Shift+Space". Empty for none.
+    pub shortcut: String,
+    /// Offer to remember passwords. They stay in the engine of the system, apart for each account.
+    pub save_passwords: bool,
     /// Keep running in the notification area when the window is closed.
     pub background: bool,
     pub keep_history: bool,
@@ -120,7 +124,7 @@ impl Default for Settings {
         Self {
             theme: Theme::System, language: Language::System, sleep_after: 0, sidebar_open: true, engine: Engine::Google,
             do_not_disturb: false, quiet_hours: false, quiet_from: 23 * 60, quiet_to: 8 * 60, accent: COLORS[0].into(), tint: false,
-            backdrop: Backdrop::None, lock_after: 15, background: false, keep_history: true, look_for_updates: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
+            backdrop: Backdrop::None, lock_after: 15, shortcut: String::new(), save_passwords: true, background: false, keep_history: true, look_for_updates: true, block_ads: true, ads_allowed: Vec::new(), provider: Provider::ClaudeSite, assistant_open: false, model: String::new(),
         }
     }
 }
@@ -140,6 +144,9 @@ impl Settings {
         }
         (self.quiet_from, self.quiet_to) = (self.quiet_from % DAY, self.quiet_to % DAY);
         self.ads_allowed.retain(|h| !h.is_empty() && h.len() < 254);
+        if !is_shortcut(&self.shortcut) {
+            self.shortcut.clear();
+        }
         self
     }
 
@@ -148,6 +155,21 @@ impl Settings {
             self.accent = color.to_uppercase();
         }
     }
+}
+
+/// The keys the app proposes.
+pub const SHORTCUT: &str = "Ctrl+Shift+Space";
+
+/// Whether these keys can be taken from every other app: at least one that is held, then one key.
+pub fn is_shortcut(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('+').collect();
+    let Some((key, held)) = parts.split_last() else { return false };
+    let holds = |name: &str| matches!(name, "Ctrl" | "Alt" | "Shift" | "Super");
+    let function = key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    let letter = key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    // Shift and a letter is how capitals are typed.
+    let enough = held.iter().any(|name| *name != "Shift") || function;
+    held.iter().all(|name| holds(name)) && enough && (function || letter || matches!(*key, "Space" | "Home" | "End" | "Insert" | "PageUp" | "PageDown"))
 }
 
 /// "23:05" as minutes since midnight.
@@ -185,6 +207,17 @@ mod tests {
         settings.do_not_disturb = true;
         assert!(at(&settings, "15:00"));
         assert_eq!((minutes("24:00"), minutes("7"), minutes("07:5"), clock(485)), (None, None, None, "08:05".to_owned()));
+    }
+
+    #[test]
+    fn only_free_keys_are_taken_from_other_apps() {
+        for good in [SHORTCUT, "Alt+M", "Ctrl+Alt+1", "F9", "Shift+F4", "Super+Space"] {
+            assert!(is_shortcut(good), "{good}");
+        }
+        for bad in ["", "Space", "A", "Shift+A", "Ctrl", "Ctrl+", "Ctrl+Shift", "Ctrl+é", "Ctrl+a", "F0", "Ctrl+Escape", "Hyper+A"] {
+            assert!(!is_shortcut(bad), "{bad}");
+        }
+        assert_eq!(serde_json::from_str::<Settings>(r#"{"shortcut":"A"}"#).unwrap().repaired().shortcut, "");
     }
 
     #[test]

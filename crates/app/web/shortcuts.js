@@ -12,7 +12,7 @@ window.shortcut = (event) => {
   if (event.shiftKey) {
     if (event.altKey) return null
     if (digit) return `space${digit}`
-    return { t: 'reopen', l: 'lock' }[event.key.toLowerCase()] ?? null
+    return { t: 'reopen', l: 'lock', s: 'capture' }[event.key.toLowerCase()] ?? null
   }
   if (event.altKey) {
     if (digit && digit <= 4) return `panes${digit}`

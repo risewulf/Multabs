@@ -1,11 +1,12 @@
 //! Favourites, history and downloads.
 
-use crate::catalog::rank;
+use crate::{bookmarks::Bookmark, catalog::rank};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const HISTORY_LIMIT: usize = 3000;
 const DOWNLOAD_LIMIT: usize = 100;
+const FAVOURITE_LIMIT: usize = 5000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,9 @@ pub struct Page {
     /// Seconds since 1970.
     #[serde(default)]
     pub at: u64,
+    /// For a favourite, the folder it came in from another browser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +75,18 @@ impl Library {
         } else {
             self.favourites.push(page);
         }
+    }
+
+    /// Adds the bookmarks of another browser after the favourites, without those that are there. Returns how many were new.
+    pub fn import(&mut self, bookmarks: Vec<Bookmark>, account: &str) -> usize {
+        let before = self.favourites.len();
+        let mut known: HashSet<String> = self.favourites.iter().filter(|p| p.account_id == account).map(|p| p.url.clone()).collect();
+        for Bookmark { title, url, folder } in bookmarks {
+            if self.favourites.len() < FAVOURITE_LIMIT && known.insert(url.clone()) {
+                self.favourites.push(Page { url, title, account_id: account.to_owned(), at: 0, folder });
+            }
+        }
+        self.favourites.len() - before
     }
 
     pub fn forget_visit(&mut self, url: &str, account: &str) {
@@ -149,7 +165,7 @@ mod tests {
     use super::*;
 
     fn page(title: &str, url: &str) -> Page {
-        Page { url: url.into(), title: title.into(), account_id: "a".into(), at: 0 }
+        Page { url: url.into(), title: title.into(), account_id: "a".into(), at: 0, folder: String::new() }
     }
 
     #[test]
@@ -174,6 +190,16 @@ mod tests {
         assert_eq!(lib.find("rust", 5).iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Rust book", "Rust"]);
         lib.toggle_favourite(page("Rust book", "https://doc.rust-lang.org/book/"));
         assert!(lib.favourites.is_empty());
+    }
+
+    #[test]
+    fn bookmarks_come_after_the_favourites_and_only_once() {
+        let mut lib = Library::default();
+        lib.toggle_favourite(page("Mine", "https://a.example/"));
+        let mark = |url: &str, folder: &str| Bookmark { title: "T".into(), url: url.into(), folder: folder.into() };
+        let all = vec![mark("https://a.example/", ""), mark("https://b.example/", "Code"), mark("https://b.example/", "Twice")];
+        assert_eq!((lib.import(all.clone(), "a"), lib.import(all, "a")), (1, 0));
+        assert_eq!(lib.favourites.iter().map(|p| (p.title.as_str(), p.folder.as_str())).collect::<Vec<_>>(), [("Mine", ""), ("T", "Code")]);
     }
 
     #[test]

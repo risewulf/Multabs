@@ -13,6 +13,8 @@ macro_rules! note {
 mod actor;
 mod assistant;
 mod blocker;
+mod browsers;
+mod cloud;
 mod desktop;
 mod extensions;
 mod lock;
@@ -58,6 +60,7 @@ fn main() {
     let menu = outbox.clone();
     let window = outbox.clone();
 
+    let summon = outbox.clone();
     let mut builder = tauri::Builder::default();
     // A test can run next to the user's own window by naming another folder.
     let folder = std::env::var_os("MULTABS_DATA").map(PathBuf::from);
@@ -77,6 +80,11 @@ fn main() {
 
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(move |_, _, event| {
+            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                let _ = summon.send(Message::Summon);
+            }
+        }).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .register_uri_scheme_protocol(pictures::SCHEME, pictures::serve)

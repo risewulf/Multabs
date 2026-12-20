@@ -1,23 +1,24 @@
 //! Owns the state. Everything that happens arrives here as a message, one at a time, so nothing can race.
 
 use crate::{
-    Outbox, assistant::{self, Part, Question}, blocker::Blocker, desktop, extensions::{self, Extension}, lock::{Answer, Code}, pictures, platform, sessions::Sessions,
-    state::{Change, Chat, Command, Done, Fields, Find, Include, Kept, Line, NewVersion, Page, Picked, Problem, Screen, Section, Shelf, State, Step, WindowAction, can_answer},
+    Outbox, assistant::{self, Part, Question}, blocker::Blocker, browsers, cloud::{self, Left, Place}, desktop, extensions::{self, Extension}, lock::{Answer, Code}, pictures, platform, sessions::Sessions,
+    state::{Change, Chat, Chosen, Command, Done, Fields, Find, Include, Keeping, Kept, Line, NewVersion, Page, Picked, Problem, Screen, Section, Shelf, State, Step, Step1, WindowAction, can_answer},
     store::{self, Bounds, Saved}, translate::{self, Progress}, ui, updates, vault, views::Views,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use multabs_core::{
-    address, alerts::{Alerts, Request}, backup::Backup, catalog, library::Page as Visit, settings::{Backdrop, Theme, minutes}, text::{Texts, fill},
+    address, alerts::{Alerts, Request}, backup::Backup, bookmarks, catalog, library::Page as Visit, settings::{Backdrop, Theme, is_shortcut, minutes}, text::{Texts, fill},
     workspace::{Account, BROWSER, GROUP_LIMIT, Group, Space, Tab, View},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, path::PathBuf, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, sync::mpsc::{Receiver, RecvTimeoutError}, time::{Duration, Instant, SystemTime}};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, UserAttentionType, Webview, WebviewUrl, Window,
     tray::TrayIcon, webview::WebviewBuilder, window::WindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
 const SMALLEST: (f64, f64) = (820.0, 520.0);
@@ -29,6 +30,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(6 * 3600);
 const ICON_LIMIT: usize = 200_000;
 const CHATS: &str = "chats";
 const CHAT_LIMIT: usize = 40;
+const CAPTURE: &str = "capture";
+/// What was changed waits this long before it goes to the automatic backup.
+const KEEP_AFTER: Duration = Duration::from_secs(60);
+const SITE_LIMIT: usize = 4;
+/// Puts the caret where a message is written: the last field of the page.
+const TALK: &str = r#"[...document.querySelectorAll('textarea, [contenteditable=""], [contenteditable="true"], [role=textbox]')]
+    .filter((f) => f.offsetWidth > 40 && f.offsetHeight > 10 && !f.disabled).at(-1)?.focus()"#;
 /// Puts a text in the field the user is writing in.
 const INSERT: &str = include_str!("../web/insert.js");
 
@@ -44,7 +52,19 @@ pub enum Message {
     Download { url: String, path: String },
     Downloaded { url: String, success: bool },
     Icon { account: String, icon: String },
-    AlertClicked { tab: String, page_id: u32 },
+    AlertClicked { tab: String, page_id: u32, reply: bool },
+    /// The keys that show or hide the window were pressed, in any app.
+    Summon,
+    /// The folders of cloud services, and the backups left there.
+    Places(Vec<Place>, Vec<Left>),
+    KeepIn(PathBuf),
+    ImportFrom(PathBuf),
+    /// WebKit is ready to refuse ads.
+    FiltersReady,
+    Captured(Option<Vec<u8>>),
+    CaptureTo(PathBuf),
+    /// The page of the mini window had time to open the conversation.
+    Talk(String),
     Menu(String),
     Answer { turn: u64, part: AnswerPart },
     /// The text of one of the pages that go with a question.
@@ -135,6 +155,10 @@ pub struct Actor {
     touched: u64,
     /// The notification that was clicked while the app was locked.
     waiting: Option<(String, u32)>,
+    /// When the automatic backup is written.
+    keep_at: Option<Instant>,
+    /// Accounts whose passwords are to be erased.
+    forget: Vec<String>,
     /// What to run in the interface once it shows the new state.
     then: Option<&'static str>,
 }
@@ -210,22 +234,32 @@ impl Actor {
             picture: now(),
             extensions: found.list,
             adding: false,
+            chosen: Vec::new(),
+            browsers: Vec::new(),
+            places: Vec::new(),
+            left: Vec::new(),
+            keeping: saved.keep_in.map(|folder| Keeping { folder, lost: false }),
+            talk: false,
         };
+        let _ = std::fs::remove_file(folder.join(CAPTURE));
         let tray = desktop::tray(&app, outbox.clone(), &state).ok();
         let blocker = Blocker::default();
         if blocker.configure(&state.settings) {
-            blocker.start(&folder);
+            blocker.start(&folder, &app, &outbox);
         }
         let mut views = Views::new(app.clone(), window.clone(), outbox.clone(), blocker.clone(), folder.clone());
         (views.updated, views.removed) = (found.updated, found.removed);
         let mut actor = Self {
             app, window, interface, outbox, folder, state, models: Vec::new(), views, blocker, sessions, tray, drawn: String::new(), badge: 0,
             save_at: None, turn: 0, answering: None, asking: None, translating: HashMap::new(), clipboard: None, update: None,
-            touched: now(), waiting: None, then: None,
+            touched: now(), waiting: None, keep_at: None, forget: saved.forget, then: None,
         };
         if actor.state.workspace.accounts.len() == 1 && actor.state.workspace.tabs.is_empty() {
-            actor.state.screen = Screen::Add { query: String::new(), category: None, picked: None };
+            actor.state.screen = Screen::Welcome(Step1::Sites);
+            actor.state.browsers = browsers::find();
+            actor.look_for_places();
         }
+        actor.take_keys();
         actor.measure();
         actor.list_models();
         Ok(actor)
@@ -235,7 +269,7 @@ impl Actor {
         let (mut sessions_at, mut sleep_at) = (Instant::now() + SAVE_SESSIONS_EVERY, Instant::now() + SLEEP_CHECK);
         let mut look_at = Instant::now() + FIRST_LOOK;
         loop {
-            let next = self.save_at.into_iter().chain(self.lock_at()).chain([sessions_at, sleep_at, look_at]).min().unwrap_or(sessions_at);
+            let next = self.save_at.into_iter().chain(self.lock_at()).chain(self.keep_at).chain([sessions_at, sleep_at, look_at]).min().unwrap_or(sessions_at);
             let first = match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -261,6 +295,10 @@ impl Actor {
             if self.save_at.is_some_and(|at| at <= time) {
                 self.save();
             }
+            if self.keep_at.is_some_and(|at| at <= time) {
+                self.keep_backup();
+                changed = true;
+            }
             if sessions_at <= time {
                 self.views.save_sessions(&mut self.sessions);
                 sessions_at = Instant::now() + SAVE_SESSIONS_EVERY;
@@ -280,6 +318,9 @@ impl Actor {
             }
             if changed {
                 self.views.sync(&mut self.state, &mut self.sessions);
+                if !self.forget.is_empty() {
+                    self.views.forget_passwords(&mut self.forget);
+                }
                 self.draw();
                 if let Some(script) = self.then.take() {
                     let _ = self.interface.eval(script);
@@ -353,12 +394,55 @@ impl Actor {
                     self.save_soon();
                 }
             }
-            Message::AlertClicked { tab, page_id } => {
+            Message::AlertClicked { tab, page_id, reply: true } if !self.state.locked => self.reply(&tab, page_id),
+            Message::AlertClicked { tab, page_id, .. } => {
                 self.raise();
                 if self.state.locked {
                     self.waiting = Some((tab, page_id));
                 } else {
                     self.open_alert(&tab, page_id);
+                }
+            }
+            Message::Summon => {
+                if !self.window.is_focused().unwrap_or(false) {
+                    self.raise();
+                    self.focus_front();
+                } else if self.tray.is_some() {
+                    let _ = self.window.hide();
+                } else {
+                    let _ = self.window.minimize();
+                }
+            }
+            Message::Places(places, left) => (self.state.places, self.state.left) = (places, left),
+            Message::KeepIn(folder) => {
+                self.state.keeping = Some(Keeping { folder, lost: false });
+                self.keep_backup();
+                self.save_soon();
+            }
+            Message::ImportFrom(path) => {
+                let text = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                let found = if text.trim_start().starts_with('{') { bookmarks::from_browser(&text) } else { bookmarks::from_page(&text) };
+                self.import(found);
+            }
+            Message::FiltersReady => self.views.filters += 1,
+            Message::Captured(picture) => {
+                let kept = picture.is_some_and(|bytes| store::write(&self.folder.join(CAPTURE), &bytes).is_ok());
+                if kept {
+                    self.state.picture = now().max(self.state.picture + 1);
+                    self.show(Screen::Capture);
+                } else {
+                    self.state.notice = Some(self.state.texts.capture_failed.to_owned());
+                }
+            }
+            Message::CaptureTo(path) => {
+                let saved = std::fs::copy(self.folder.join(CAPTURE), path).is_ok();
+                let t = self.state.texts;
+                self.state.notice = Some(if saved { t.capture_saved } else { t.capture_failed }.to_owned());
+            }
+            Message::Talk(tab) => {
+                if let Some(view) = self.views.get(&tab).filter(|_| self.state.talk && self.state.mini.as_ref() == Some(&tab)) {
+                    let _ = view.set_focus();
+                    let _ = view.eval(TALK);
                 }
             }
             Message::Menu(id) => self.chosen(&id),
@@ -460,7 +544,7 @@ impl Actor {
             Message::UpdateProgress(percent) => self.update_step(Step::Downloading(percent)),
             Message::UpdateReady(file) => self.install(&file),
             Message::UpdateFailed => self.update_step(Step::Failed),
-            Message::MiniClosed => self.state.mini = None,
+            Message::MiniClosed => (self.state.mini, self.state.talk) = (None, false),
             Message::PopupDone(label) => {
                 if let Some(popup) = self.app.get_webview_window(&label) {
                     let _ = popup.destroy();
@@ -480,6 +564,7 @@ impl Actor {
                     self.state.settings.backdrop = Backdrop::None;
                 }
                 self.apply();
+                self.take_keys();
                 let t = self.state.texts;
                 self.state.notice = Some(added.map_or_else(|| t.backup_failed.to_owned(), |n| fill(t.backup_restored, "n", n)));
             }
@@ -527,6 +612,7 @@ impl Actor {
         });
         let _ = self.window.hide();
         self.save();
+        self.keep_backup();
         self.views.save_sessions(&mut self.sessions);
         self.app.exit(0);
     }
@@ -613,6 +699,60 @@ impl Actor {
                 }
             }
 
+            Command::WelcomeAdd { site } => {
+                let count = self.state.chosen.iter().filter(|c| c.site == site).count();
+                if count < SITE_LIMIT && catalog::site(&site).is_some() {
+                    let at = self.state.chosen.iter().rposition(|c| c.site == site).map_or(self.state.chosen.len(), |i| i + 1);
+                    let name = ui::welcome_name(&self.state, &site, count);
+                    self.state.chosen.insert(at, Chosen { site, name });
+                }
+            }
+            Command::WelcomeLess { site } => {
+                if let Some(at) = self.state.chosen.iter().rposition(|c| c.site == site) {
+                    self.state.chosen.remove(at);
+                }
+            }
+            Command::WelcomeNext { fields } => {
+                for (index, chosen) in self.state.chosen.iter_mut().enumerate() {
+                    if let Some(name) = fields.get(&format!("name{index}")).map(|n| n.trim()).filter(|n| !n.is_empty()) {
+                        chosen.name = name.chars().take(60).collect();
+                    }
+                }
+                match self.state.screen {
+                    Screen::Welcome(Step1::Sites) if !self.state.chosen.is_empty() => self.state.screen = Screen::Welcome(Step1::Names),
+                    Screen::Welcome(Step1::Names) => self.state.screen = Screen::Welcome(Step1::Extras),
+                    Screen::Welcome(Step1::Extras) => self.welcome_done(),
+                    _ => {}
+                }
+            }
+            Command::WelcomeBack => {
+                if let Screen::Welcome(step) = &mut self.state.screen {
+                    *step = if *step == Step1::Extras { Step1::Names } else { Step1::Sites };
+                }
+            }
+            Command::WelcomeSkip => self.show(Screen::Add { query: String::new(), category: None, picked: None }),
+            Command::BringBack { index } => {
+                if let Some(left) = self.state.left.get(index).cloned() {
+                    // The same folder goes on being used, under the name of this computer.
+                    self.state.keeping = self.state.places.iter().find(|p| left.path.starts_with(&p.path)).map(|p| Keeping { folder: p.path.clone(), lost: false });
+                    self.receive(Message::BackupFrom(left.path));
+                    self.keep_soon();
+                    self.show(Screen::Panes);
+                }
+            }
+            Command::ImportFrom { index } => {
+                let found = self.state.browsers.get(index).map(browsers::Browser::bookmarks).unwrap_or_default();
+                self.import(found);
+            }
+            Command::ImportFile => {
+                let outbox = self.outbox.clone();
+                self.app.dialog().file().set_parent(&self.window).add_filter("HTML", &["html", "htm"]).pick_file(move |path| {
+                    if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                        let _ = outbox.send(Message::ImportFrom(path));
+                    }
+                });
+            }
+
             Command::Enter { space } => {
                 self.state.workspace.enter(space.as_deref());
                 self.show(Screen::Panes);
@@ -682,6 +822,41 @@ impl Actor {
                 }
             }
             Command::Translate { tab } => self.translate(&tab),
+            Command::Capture { whole } => {
+                let view = self.state.workspace.focused_tab().and_then(|t| self.views.get(&t.id)).filter(|_| self.state.screen == Screen::Panes);
+                if let Some(view) = view {
+                    let outbox = self.outbox.clone();
+                    platform::capture(view, whole, move |picture| drop(outbox.send(Message::Captured(picture))));
+                }
+            }
+            Command::CopyCapture => {
+                if self.copy_capture() {
+                    self.done(Done::PictureCopied);
+                }
+            }
+            Command::SaveCapture => {
+                let outbox = self.outbox.clone();
+                let name = chrono::Local::now().format("Multabs %Y-%m-%d %H.%M.%S.png").to_string();
+                self.app.dialog().file().set_parent(&self.window).set_file_name(name).add_filter("PNG", &["png"]).save_file(move |path| {
+                    if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                        let _ = outbox.send(Message::CaptureTo(path));
+                    }
+                });
+            }
+            Command::AskCapture => {
+                let Ok(bytes) = std::fs::read(self.folder.join(CAPTURE)) else { return };
+                self.state.settings.assistant_open = true;
+                let site = self.state.settings.provider.site().is_some();
+                if !site {
+                    self.state.chat.picture = Some(STANDARD.encode(bytes).into());
+                    self.state.chat.listing = false;
+                } else if self.copy_capture() {
+                    // Their websites take a pasted picture, and the user sees what is sent.
+                    self.done(Done::PictureCopied);
+                }
+                self.show(Screen::Panes);
+            }
+            Command::DropPicture => self.state.chat.picture = None,
             Command::Go { tab, fields } => {
                 self.state.typing = None;
                 if let Some(url) = address::resolve(field(&fields, "address"), self.state.settings.engine) {
@@ -715,7 +890,7 @@ impl Actor {
             }
             Command::Mini { tab } => {
                 let there = self.state.mini.as_ref() == Some(&tab);
-                self.state.mini = (!there).then_some(tab);
+                (self.state.mini, self.state.talk) = ((!there).then_some(tab), false);
             }
             Command::Shield { tab } => {
                 let Some(host) = self.state.workspace.tab(&tab).map(|t| address::host(&t.url)) else { return };
@@ -726,6 +901,8 @@ impl Actor {
                 }
                 self.blocker.configure(&self.state.settings);
                 self.save_soon();
+                // Before the page loads again.
+                self.views.block(&self.state);
                 self.obey(Command::Reload { tab });
             }
 
@@ -781,6 +958,12 @@ impl Actor {
                 // Only files this app downloaded.
                 if self.state.library.downloads.iter().any(|d| d.path == path) {
                     let _ = opener::reveal(path);
+                }
+            }
+            Command::Reply { index } => {
+                if let Some((tab, page_id)) = self.state.alerts.list.get(index).map(|a| (a.tab_id.clone(), a.page_id)) {
+                    self.show(Screen::Panes);
+                    self.reply(&tab, page_id);
                 }
             }
             Command::OpenAlert { index } => {
@@ -889,6 +1072,43 @@ impl Actor {
                     updates::download(update, self.outbox.clone());
                 }
             }
+            Command::SetShortcut { fields } => {
+                let t = self.state.texts;
+                let keys = field(&fields, "keys").to_owned();
+                if !keys.is_empty() && !is_shortcut(&keys) {
+                    self.state.notice = Some(t.shortcut_odd.to_owned());
+                    return;
+                }
+                let before = std::mem::replace(&mut self.state.settings.shortcut, keys);
+                self.state.notice = None;
+                if !self.take_keys() {
+                    self.state.settings.shortcut = before;
+                    self.take_keys();
+                    self.state.notice = Some(t.shortcut_taken.to_owned());
+                }
+                self.save_soon();
+            }
+            Command::ForgetPasswords => {
+                self.forget = self.state.workspace.accounts.iter().map(|a| a.id.clone()).collect();
+                self.views.forget_passwords(&mut self.forget);
+                self.state.notice = Some(self.state.texts.passwords_forgotten.to_owned());
+                self.save_soon();
+            }
+            Command::KeepBackup { index } => match index.and_then(|i| self.state.places.get(i)) {
+                Some(place) => self.receive(Message::KeepIn(place.path.clone())),
+                None => {
+                    let outbox = self.outbox.clone();
+                    self.app.dialog().file().set_parent(&self.window).pick_folder(move |path| {
+                        if let Some(path) = path.and_then(|p| p.into_path().ok()) {
+                            let _ = outbox.send(Message::KeepIn(path));
+                        }
+                    });
+                }
+            },
+            Command::StopBackup => {
+                self.state.keeping = None;
+                self.save_soon();
+            }
             Command::SaveBackup => {
                 let outbox = self.outbox.clone();
                 self.app.dialog().file().set_parent(&self.window).set_file_name("multabs-backup.json").add_filter("Multabs", &["json"]).save_file(move |path| {
@@ -942,9 +1162,9 @@ impl Actor {
                     return;
                 }
                 chat.lines.pop();
-                if let Some(Line::Question { text, page }) = chat.lines.pop() {
+                if let Some(Line::Question { text, page, picture }) = chat.lines.pop() {
                     self.turn += 1;
-                    self.ask(text, page);
+                    self.ask_with(text, page, picture);
                 }
             }
             Command::CopyAnswer { line } => {
@@ -997,7 +1217,7 @@ impl Actor {
                 let label = if account.is_browser() { account.name.clone() } else { format!("{}, {}", self.state.site_name(&account), account.name) };
                 let hidden = self.state.locked.then_some(self.state.texts.new_message);
                 if let Some(alert) = self.state.alerts.add(request, &account, tab, now(), silent) {
-                    desktop::notify(&self.app, alert, hidden, &label, self.outbox.clone());
+                    desktop::notify(&self.app, alert, hidden, self.state.texts.reply, &label, self.outbox.clone());
                     if !in_front {
                         let _ = self.window.request_user_attention(Some(UserAttentionType::Informational));
                     }
@@ -1057,7 +1277,7 @@ impl Actor {
             let title = address::bare_title(&tab.title).to_owned();
             let top = self.state.library.history.first().is_some_and(|p| p.url == url && p.account_id == tab.account_id);
             if !top {
-                self.state.library.visit(Visit { url: url.into(), title, account_id: tab.account_id.clone(), at: now() });
+                self.state.library.visit(Visit { url: url.into(), title, account_id: tab.account_id.clone(), at: now(), folder: String::new() });
             }
         }
         if moved {
@@ -1093,6 +1313,7 @@ impl Actor {
                     let _ = self.interface.set_focus();
                 }
             }
+            "capture" => self.obey(Command::Capture { whole: false }),
             "zoomIn" | "zoomOut" | "zoomReset" | "favourite" | "translate" => {
                 if let Some(tab) = from.map(str::to_owned).or(focused) {
                     self.obey(match name {
@@ -1162,6 +1383,12 @@ impl Actor {
                 self.state.workspace.pin(&tab);
                 self.save_soon();
             }
+            "capture" | "capture-whole" => {
+                // The menu can be that of a tab that is not in front.
+                self.open_tab(&tab);
+                self.views.sync(&mut self.state, &mut self.sessions);
+                self.obey(Command::Capture { whole: action == "capture-whole" });
+            }
             "reopen" => self.obey(Command::Reopen),
             "open-with" => {
                 if let Some(url) = self.state.workspace.tab(&tab).map(|t| t.url.clone()).filter(|u| address::is_web(u)) {
@@ -1229,6 +1456,10 @@ impl Actor {
             Change::Tint(value) => settings.tint = value,
             Change::Backdrop(value) => settings.backdrop = value,
             Change::LockAfter(value) => settings.lock_after = value,
+            Change::SavePasswords(value) => {
+                settings.save_passwords = value;
+                self.views.remember_passwords(value);
+            }
             Change::DoNotDisturb(value) => settings.do_not_disturb = value,
             Change::BlockAds(value) => settings.block_ads = value,
             Change::LookForUpdates(value) => settings.look_for_updates = value,
@@ -1254,7 +1485,7 @@ impl Actor {
         self.state.texts = Texts::pick(settings.language, &sys_locale::get_locale().unwrap_or_default());
         self.state.key_saved = settings.provider.needs_key() && vault::read(&assistant::key_name(settings.provider)).is_some();
         if self.blocker.configure(settings) {
-            self.blocker.start(&self.folder);
+            self.blocker.start(&self.folder, &self.app, &self.outbox);
         }
         if let (Some(tray), Ok(menu)) = (&self.tray, desktop::tray_menu(&self.app, &self.state)) {
             let _ = tray.set_menu(Some(menu));
@@ -1297,7 +1528,12 @@ impl Actor {
     }
 
     fn ask(&mut self, text: String, page: Option<String>) {
-        self.state.chat.lines.push(Line::Question { text, page });
+        let picture = self.state.chat.picture.take();
+        self.ask_with(text, page, picture);
+    }
+
+    fn ask_with(&mut self, text: String, page: Option<String>, picture: Option<Arc<str>>) {
+        self.state.chat.lines.push(Line::Question { text, page, picture });
         let question = Question { turn: self.turn, provider: self.state.settings.provider, model: self.state.settings.model.clone(), lines: self.state.chat.lines.clone() };
         self.state.chat.lines.push(Line::Answer { text: String::new(), problem: None });
         self.state.chat.answering = true;
@@ -1405,7 +1641,12 @@ impl Actor {
         let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_) | Screen::Group { .. } | Screen::Space { .. } | Screen::Library(Shelf::History, _))
             || screen == Screen::Panes && self.state.workspace.focused_tab().is_some_and(|t| t.url.is_empty());
         self.state.notice = None;
+        if self.state.screen == Screen::Capture && screen != Screen::Capture {
+            let _ = std::fs::remove_file(self.folder.join(CAPTURE));
+        }
         if matches!(screen, Screen::Settings(_)) {
+            self.state.browsers = browsers::find();
+            self.look_for_places();
             self.list_models();
         }
         self.state.screen = screen;
@@ -1424,6 +1665,8 @@ impl Actor {
 
     /// Asks the assistant, with the pages that go with the question.
     fn question(&mut self, question: String, include: Include) {
+        // A picture alone is a question too.
+        let question = if question.is_empty() && self.state.chat.picture.is_some() { self.state.texts.ask_picture.to_owned() } else { question };
         if question.is_empty() || self.state.chat.answering {
             return;
         }
@@ -1567,6 +1810,107 @@ impl Actor {
         }
     }
 
+    /// Makes the accounts chosen in the welcome, and opens them.
+    fn welcome_done(&mut self) {
+        let chosen = std::mem::take(&mut self.state.chosen);
+        // Two accounts of one site open side by side: that is what most people come for.
+        let pair = chosen.windows(2).position(|w| w[0].site == w[1].site);
+        let mut tabs = Vec::new();
+        for Chosen { site, name } in chosen {
+            let Some(site) = catalog::site(&site) else { continue };
+            let used: Vec<&str> = self.state.workspace.accounts.iter().filter(|a| a.site_id.as_ref() == Some(&site.id)).map(|a| a.color.as_str()).collect();
+            let color = catalog::COLORS.into_iter().find(|c| !used.contains(c)).unwrap_or(catalog::COLORS[0]).to_owned();
+            let id = Uuid::new_v4().to_string();
+            self.state.workspace.accounts.push(Account { id: id.clone(), site_id: Some(site.id.clone()), url: site.url.clone(), name, color, icon: None, muted: false, quiet: false });
+            let tab = Tab::new(Uuid::new_v4().simple().to_string(), &id, &site.url);
+            tabs.push(tab.id.clone());
+            self.state.workspace.tabs.push(tab);
+        }
+        self.state.workspace.panes = match pair {
+            Some(at) => vec![tabs.get(at).cloned(), tabs.get(at + 1).cloned()],
+            None => vec![tabs.first().cloned()],
+        };
+        self.state.workspace.focused = 0;
+        self.show(Screen::Panes);
+    }
+
+    fn import(&mut self, found: Vec<bookmarks::Bookmark>) {
+        let t = self.state.texts;
+        let count = self.state.library.import(found, BROWSER);
+        self.state.notice = Some(if count > 0 { fill(t.imported, "n", count) } else { t.import_none.to_owned() });
+        self.save_soon();
+    }
+
+    /// Some of these folders are on other disks, which can take a while to answer.
+    fn look_for_places(&self) {
+        let outbox = self.outbox.clone();
+        std::thread::spawn(move || {
+            let places = cloud::places();
+            let left = cloud::left(&places);
+            let _ = outbox.send(Message::Places(places, left));
+        });
+    }
+
+    /// Asks the system for the keys of the settings, and gives the others back. False when another app has them.
+    fn take_keys(&self) -> bool {
+        let keys = self.app.global_shortcut();
+        let _ = keys.unregister_all();
+        let wanted = self.state.settings.shortcut.as_str();
+        if wanted.is_empty() {
+            return true;
+        }
+        let taken = keys.register(wanted);
+        if let Err(error) = &taken {
+            note!("{wanted} cannot be used: {error}");
+        }
+        taken.is_ok()
+    }
+
+    /// Opens the conversation of a notification in the mini window, which stays above the other apps.
+    fn reply(&mut self, tab: &str, page_id: u32) {
+        if self.state.workspace.tab(tab).is_none() {
+            return;
+        }
+        self.run_in(tab, &format!("window.__multabsClicked?.({page_id})"));
+        (self.state.mini, self.state.talk) = (Some(tab.to_owned()), true);
+        // Once when the window is there, and once more for the sites that take their time.
+        for wait in [900, 2200] {
+            let (outbox, tab) = (self.outbox.clone(), tab.to_owned());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait));
+                let _ = outbox.send(Message::Talk(tab));
+            });
+        }
+    }
+
+    fn copy_capture(&mut self) -> bool {
+        let Some(bytes) = std::fs::read(self.folder.join(CAPTURE)).ok() else { return false };
+        let Ok(image) = tauri::image::Image::from_bytes(&bytes) else { return false };
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let data = arboard::ImageData { width, height, bytes: image.rgba().into() };
+        self.clipboard().is_some_and(|c| c.set_image(data).is_ok())
+    }
+
+    fn keep_soon(&mut self) {
+        if self.state.keeping.is_some() {
+            self.keep_at.get_or_insert_with(|| Instant::now() + KEEP_AFTER);
+        }
+    }
+
+    /// Writes the automatic backup. It is tried again later when its folder cannot be reached.
+    fn keep_backup(&mut self) {
+        self.keep_at = None;
+        let Some(keeping) = &self.state.keeping else { return };
+        let text = Backup::of(&self.state.workspace, &self.state.library, &self.state.settings).to_text();
+        let kept = cloud::keep(&keeping.folder, &text);
+        if let Some(keeping) = &mut self.state.keeping {
+            keeping.lost = !kept;
+        }
+        if !kept {
+            self.keep_at = Some(Instant::now() + KEEP_AFTER * 10);
+        }
+    }
+
     /// The history, and the icons that tell which sites were visited.
     fn clear_history(&mut self) {
         self.state.library.history.clear();
@@ -1661,7 +2005,7 @@ impl Actor {
         let tab = self.state.workspace.tab(tab).filter(|t| !t.url.is_empty())?;
         let title = address::bare_title(&tab.title);
         let title = if title.is_empty() { address::host(&tab.url) } else { title.to_owned() };
-        Some(Visit { url: tab.url.clone(), title, account_id: tab.account_id.clone(), at: now() })
+        Some(Visit { url: tab.url.clone(), title, account_id: tab.account_id.clone(), at: now(), folder: String::new() })
     }
 
     fn measure(&mut self) {
@@ -1689,8 +2033,11 @@ impl Actor {
         let saved = Saved {
             workspace: self.state.workspace.clone(), settings: self.state.settings.clone(), library: self.state.library.clone(), bounds: Some(bounds),
             code: self.state.code.clone(),
+            keep_in: self.state.keeping.as_ref().map(|k| k.folder.clone()),
+            forget: self.forget.clone(),
         };
         let _ = store::save(&self.folder, &saved);
+        self.keep_soon();
     }
 
     fn draw(&mut self) {
