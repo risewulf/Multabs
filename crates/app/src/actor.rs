@@ -60,6 +60,7 @@ pub enum Message {
     KeepIn(PathBuf),
     ImportFrom(PathBuf),
     /// WebKit is ready to refuse ads.
+    #[cfg(not(windows))]
     FiltersReady,
     Captured(Option<Vec<u8>>),
     CaptureTo(PathBuf),
@@ -424,6 +425,7 @@ impl Actor {
                 let found = if text.trim_start().starts_with('{') { bookmarks::from_browser(&text) } else { bookmarks::from_page(&text) };
                 self.import(found);
             }
+            #[cfg(not(windows))]
             Message::FiltersReady => self.views.filters += 1,
             Message::Captured(picture) => {
                 let kept = picture.is_some_and(|bytes| store::write(&self.folder.join(CAPTURE), &bytes).is_ok());
