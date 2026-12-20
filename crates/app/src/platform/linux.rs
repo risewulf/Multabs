@@ -61,7 +61,7 @@ pub fn capture(webview: &Webview, whole: bool, then: impl FnOnce(Option<Vec<u8>>
 fn png(width: usize, height: usize, stride: usize, data: &[u8]) -> Option<Vec<u8>> {
     let mut colours = Vec::with_capacity(width * height * 3);
     for row in data.chunks(stride).take(height) {
-        for pixel in row.chunks_exact(4).take(width) {
+        for pixel in row.as_chunks::<4>().0.iter().take(width) {
             colours.extend([pixel[2], pixel[1], pixel[0]]);
         }
     }
