@@ -2,7 +2,7 @@
 
 use super::SavedCookie;
 use std::{cell::RefCell, ffi::CString, path::{Path, PathBuf}, ptr, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
-use tauri::{AppHandle, Webview, WebviewWindow};
+use tauri::{AppHandle, Webview, WebviewWindow, Window};
 use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt, ffi, gio, glib, glib::translate::ToGlibPtr};
 
 /// Tells when the process behind a page dies, which leaves the page empty.
@@ -31,6 +31,11 @@ pub fn set_muted(webview: &Webview, muted: bool) {
 }
 
 pub fn equip(_: &Webview, _: Vec<(String, PathBuf, bool)>, _: Vec<String>) {}
+/// Whether the window is the one in use.
+pub fn in_front(window: &Window) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
 pub fn remember_passwords(_: &Webview, _: bool) {}
 pub fn forget_passwords(_: &Webview) {}
 

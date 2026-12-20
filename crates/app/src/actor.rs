@@ -405,7 +405,7 @@ impl Actor {
                 }
             }
             Message::Summon => {
-                if !self.window.is_focused().unwrap_or(false) {
+                if !platform::in_front(&self.window) {
                     self.raise();
                     self.focus_front();
                 } else if self.tray.is_some() {
@@ -1214,7 +1214,7 @@ impl Actor {
         let Some(account) = self.state.workspace.tab(tab).and_then(|t| self.state.workspace.account(&t.account_id)).cloned() else { return };
         match message {
             SiteMessage::Notify(request) => {
-                let in_front = self.window.is_focused().unwrap_or(false);
+                let in_front = platform::in_front(&self.window);
                 let silent = self.state.silent();
                 let label = if account.is_browser() { account.name.clone() } else { format!("{}, {}", self.state.site_name(&account), account.name) };
                 let hidden = self.state.locked.then_some(self.state.texts.new_message);
@@ -1640,8 +1640,8 @@ impl Actor {
         if self.state.screen == Screen::Alerts && screen != Screen::Alerts {
             self.state.alerts.read_all();
         }
-        let typing = matches!(screen, Screen::GoTo(_) | Screen::Add { .. } | Screen::Edit(_) | Screen::Group { .. } | Screen::Space { .. } | Screen::Library(Shelf::History, _))
-            || screen == Screen::Panes && self.state.workspace.focused_tab().is_some_and(|t| t.url.is_empty());
+        // The page is hidden behind any other screen, and must not keep the keyboard.
+        let typing = screen != Screen::Panes || self.state.workspace.focused_tab().is_some_and(|t| t.url.is_empty());
         self.state.notice = None;
         if self.state.screen == Screen::Capture && screen != Screen::Capture {
             let _ = std::fs::remove_file(self.folder.join(CAPTURE));

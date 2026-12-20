@@ -7,7 +7,7 @@ use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{NSDictionary, NSError, NSString, NSURL};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKUserContentController, WKWebView};
 use std::{cell::RefCell, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}};
-use tauri::{AppHandle, Webview, WebviewWindow};
+use tauri::{AppHandle, Webview, WebviewWindow, Window};
 
 /// Told in main.rs.
 pub fn on_crash(_: &Webview, _: impl Fn(bool, String) + Send + 'static) {}
@@ -23,6 +23,11 @@ pub fn cookies(webview: &Webview) -> Option<Vec<SavedCookie>> {
 pub fn set_muted(_: &Webview, _: bool) {}
 
 pub fn equip(_: &Webview, _: Vec<(String, PathBuf, bool)>, _: Vec<String>) {}
+/// Whether the window is the one in use.
+pub fn in_front(window: &Window) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
 pub fn remember_passwords(_: &Webview, _: bool) {}
 pub fn forget_passwords(_: &Webview) {}
 

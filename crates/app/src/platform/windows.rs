@@ -3,7 +3,7 @@
 use super::SavedCookie;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{path::PathBuf, sync::mpsc, time::Duration};
-use tauri::{Webview, WebviewWindow};
+use tauri::{Webview, WebviewWindow, Window};
 use webview2_com::{
     BrowserExtensionRemoveCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler, WindowCloseRequestedEventHandler, take_pwstr,
@@ -218,6 +218,15 @@ pub fn capture(webview: &Webview, whole: bool, then: impl FnOnce(Option<Vec<u8>>
             note!("no picture: {error}");
         }
     });
+}
+
+/// Whether the window is the one in use. A page in it has the keyboard, so the window itself says it is not.
+pub fn in_front(window: &Window) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    window.hwnd().is_ok_and(|ours| ours.0 as isize == unsafe { GetForegroundWindow() })
 }
 
 /// Not used here: every request is asked about, in refuse.rs.

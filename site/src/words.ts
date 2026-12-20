@@ -53,12 +53,13 @@ const fr: Words = {
     {
       name: 'Comptes', sum: 'Autant de comptes que tu veux, sur autant de sites que tu veux.',
       items: [
+        ['Prêt en une minute', 'Coche tes sites, nomme tes comptes, importe les favoris de ton navigateur.'],
         ['Sessions séparées', 'Cookies, stockage et cache sont isolés pour chaque compte.'],
         ['Connexion gardée', 'Tu fermes l’app, tu la rouvres, tout est encore connecté.'],
         ['Couleur par compte', 'Une pastille te dit d’un coup d’œil quel compte tu regardes.'],
         ['Espaces', 'Perso, boulot, jeux : chaque espace ne montre que ses comptes et ses onglets.'],
         ['Fenêtres de connexion', '« Continuer avec Google » et les autres s’ouvrent dans la session du bon compte.'],
-        ['Notifications claires', 'Chacune dit de quel compte elle vient. Choisis des heures où elles se taisent.'],
+        ['Notifications claires', 'Chacune dit de quel compte elle vient. Réponds sans quitter ton jeu, ou choisis des heures de silence.'],
         ['Suppression nette', 'Supprimer un compte efface ses données de ton ordinateur.'],
       ],
     },
@@ -71,14 +72,14 @@ const fr: Words = {
         ['Pages traduites', 'Sur place avec Ollama ou ta clé, ou dans un onglet avec Google Traduction.'],
         ['Messages non lus', 'Le nombre s’affiche sur l’onglet et dans la barre de côté.'],
         ['À tes couleurs', 'Ta couleur, ton image de fond, en clair ou en sombre.'],
-        ['Raccourcis clavier', 'Ctrl+K pour aller partout, Ctrl+1 à 9 pour les onglets.'],
+        ['Toujours à portée', 'Deux ou trois touches affichent Multabs de partout. Ctrl+K va à n’importe quel compte.'],
       ],
     },
     {
       name: 'Vie privée', sum: 'Tes comptes restent sur ton ordinateur, et tu peux le vérifier dans le code.',
       items: [
         ['Aucun serveur', 'Multabs n’a nulle part où envoyer tes données.'],
-        ['Vraies pages de connexion', 'Ton mot de passe va au site, jamais à l’app.'],
+        ['Vraies pages de connexion', 'Tu te connectes sur le site lui-même. Windows peut retenir tes mots de passe, si tu veux.'],
         ['Verrouillage', 'Un code à l’ouverture, et quand tu t’éloignes.'],
         ['Permissions demandées', 'Caméra, micro et position : tu réponds une fois par compte.'],
         ['Sessions chiffrées', 'Tes connexions sont chiffrées sur ton ordinateur.'],
@@ -89,7 +90,7 @@ const fr: Words = {
   ],
   list: [['social', 'Réseaux'], ['messaging', 'Messages'], ['mail', 'Mails'], ['dev', 'Code'], ['games', 'Jeux'], ['music', 'Musique']],
   faq: [
-    ['Où vont mes mots de passe ?', 'Directement au site, sur sa vraie page de connexion. Multabs garde seulement la session, dans un dossier sur ton ordinateur, comme le fait un navigateur.'],
+    ['Où vont mes mots de passe ?', 'Directement au site, sur sa vraie page de connexion. Multabs garde la session sur ton ordinateur, comme le fait un navigateur. Sous Windows, il te propose aussi de retenir le mot de passe : il reste chiffré sur ton ordinateur, et tu peux refuser.'],
     ['J’ai le droit d’avoir plusieurs comptes ?', 'Ça dépend du site. Beaucoup l’acceptent, certains le limitent. Multabs ne contourne aucune règle : il remplace juste les profils de navigateur.'],
     ['Pourquoi pas un simple site ?', 'Parce que Discord, GitHub et les autres refusent de s’afficher dans une page tierce. Une app peut ouvrir chaque site pour de vrai.'],
     ['Ça prend beaucoup de mémoire ?', 'L’app est écrite en Rust et utilise le moteur web de ton système, donc elle ajoute peu. Les onglets restent endormis au démarrage, et tu peux mettre en veille ceux que tu ne regardes pas.'],
@@ -135,12 +136,13 @@ const en: Words = {
     {
       name: 'Accounts', sum: 'As many accounts as you like, on as many sites as you like.',
       items: [
+        ['Ready in a minute', 'Tick your sites, name your accounts, bring the bookmarks of your browser.'],
         ['Separate sessions', 'Cookies, storage and cache are isolated for every account.'],
         ['Stays signed in', 'Close the app, open it again, everything is still connected.'],
         ['A colour per account', 'One dot tells you at a glance which account you are looking at.'],
         ['Spaces', 'Personal, work, games: each space only shows its own accounts and tabs.'],
         ['Sign-in windows', '“Continue with Google” and the rest open in the right account’s session.'],
-        ['Clear notifications', 'Each one says which account it is for. Pick hours when they stay quiet.'],
+        ['Clear notifications', 'Each one says which account it is for. Reply without leaving your game, or pick quiet hours.'],
         ['Clean removal', 'Removing an account deletes its data from your computer.'],
       ],
     },
@@ -153,14 +155,14 @@ const en: Words = {
         ['Translated pages', 'In place with Ollama or your own key, or in a tab with Google Translate.'],
         ['Unread messages', 'The count shows on the tab and in the sidebar.'],
         ['Your colours', 'Your colour, your background picture, light or dark.'],
-        ['Keyboard shortcuts', 'Ctrl+K to go anywhere, Ctrl+1 to 9 for tabs.'],
+        ['Always at hand', 'Two or three keys show Multabs from anywhere. Ctrl+K goes to any account.'],
       ],
     },
     {
       name: 'Privacy', sum: 'Your accounts stay on your computer, and you can check that in the code.',
       items: [
         ['No server', 'Multabs has nowhere to send your data.'],
-        ['Real sign-in pages', 'Your password goes to the site, never to the app.'],
+        ['Real sign-in pages', 'You sign in on the site itself. Windows can remember your passwords, if you like.'],
         ['A lock', 'A code when the app opens, and when you walk away.'],
         ['Permissions asked', 'Camera, microphone and location: you answer once per account.'],
         ['Encrypted sessions', 'Your sign-ins are encrypted on your computer.'],
@@ -171,7 +173,7 @@ const en: Words = {
   ],
   list: [['social', 'Social'], ['messaging', 'Messages'], ['mail', 'Mail'], ['dev', 'Code'], ['games', 'Games'], ['music', 'Music']],
   faq: [
-    ['Where do my passwords go?', 'Straight to the site, on its real sign-in page. Multabs only keeps the session, in a folder on your computer, the way a browser does.'],
+    ['Where do my passwords go?', 'Straight to the site, on its real sign-in page. Multabs keeps the session on your computer, the way a browser does. On Windows it also offers to remember the password: it stays encrypted on your computer, and you can say no.'],
     ['Am I allowed several accounts?', 'That depends on the site. Many accept it, some limit it. Multabs gets around no rules: it simply replaces browser profiles.'],
     ['Why not just a website?', 'Because Discord, GitHub and others refuse to appear inside another page. An app can open each site for real.'],
     ['Does it use a lot of memory?', 'The app is written in Rust and uses your system’s own web engine, so it adds little. Tabs stay asleep at launch, and you can let the ones you are not looking at sleep too.'],
