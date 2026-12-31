@@ -1,0 +1,28 @@
+name: Launcher
+
+on:
+  push:
+    paths: ['launcher/**', '.github/workflows/launcher.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run: { working-directory: launcher }
+    env:
+      # One file that needs nothing else, not even the Visual C++ libraries.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: launcher }
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v7
+        with: { name: lanceur, path: launcher/target/release/lanceur.exe }
