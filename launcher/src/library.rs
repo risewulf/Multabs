@@ -149,9 +149,14 @@ pub struct Found {
 
 impl Found {
     pub fn add(&mut self, program: Program) {
-        if self.keys.insert(program.key.clone()) {
-            self.programs.push(program);
+        // The desktop and the Start menu often have the same shortcut, with other arguments.
+        let same = program.target.as_deref().map(|target| format!("{}>{}", lower(target), program.name.to_lowercase()));
+        if self.keys.contains(&program.key) || same.as_ref().is_some_and(|same| self.keys.contains(same)) {
+            return;
         }
+        self.keys.insert(program.key.clone());
+        self.keys.extend(same);
+        self.programs.push(program);
     }
 }
 
@@ -391,6 +396,9 @@ mod tests {
         assert_eq!(found.programs[0].name, "Mon jeu");
         // The web apps of Chrome are the same program, with other arguments.
         found.add(read("Autre.lnk", "--app-id=1"));
+        assert_eq!(found.programs.len(), 2);
+        // The same name twice would not tell them apart.
+        found.add(read("Bureau/Autre.lnk", "--app-id=1 --new-window"));
         assert_eq!(found.programs.len(), 2);
         let document = |_: &Path| Some(Shortcut { target: "C:\\Lisez-moi.txt".into(), arguments: String::new() });
         assert!(Program::read(Path::new("Aide.lnk"), windows, document).is_none());

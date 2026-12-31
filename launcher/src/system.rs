@@ -21,7 +21,7 @@ use windows::{
             Shell::{
                 Common::ITEMIDLIST, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, IShellItemImageFactory, IShellLinkW,
                 KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW, SHGetKnownFolderPath, SHOpenFolderAndSelectItems,
-                SHParseDisplayName, SIIGBF_ICONONLY, ShellExecuteExW, ShellLink,
+                SHParseDisplayName, SIIGBF_ICONONLY, SIIGBF_SCALEUP, ShellExecuteExW, ShellLink,
             },
             WindowsAndMessaging::{DestroyIcon, FindWindowW, GetIconInfo, HICON, ICONINFO, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow},
         },
@@ -170,7 +170,7 @@ fn readable(path: &Path) -> Option<HSTRING> {
 unsafe fn sharp_icon(path: &HSTRING) -> Option<ColorImage> {
     unsafe {
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(path, None).ok()?;
-        let bitmap = item.GetImage(SIZE { cx: ICON, cy: ICON }, SIIGBF_ICONONLY).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: ICON, cy: ICON }, SIIGBF_ICONONLY | SIIGBF_SCALEUP).ok()?;
         let image = pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         // Some give an empty dot rather than an error.
