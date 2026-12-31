@@ -26,3 +26,31 @@ jobs:
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with: { name: lanceur, path: launcher/target/release/lanceur.exe }
+      # These computers have no graphics card, so Mesa draws in its place.
+      - name: Open the window
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-mesa | Select-Object -Last 3
+          New-Item -ItemType Directory try | Out-Null
+          Copy-Item target/release/lanceur.exe, C:\msys64\mingw64\bin\opengl32.dll, C:\msys64\mingw64\bin\libgallium_wgl.dll try -ErrorAction Continue
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $app = Start-Process "$PWD\try\lanceur.exe" -PassThru
+          Start-Sleep 20
+          $app.Refresh()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\window.png")
+          if ($app.HasExited) { throw 'Lanceur closed on its own' }
+          $before = $app.TotalProcessorTime.TotalSeconds
+          Start-Sleep 10
+          $app.Refresh()
+          $used = $app.TotalProcessorTime.TotalSeconds - $before
+          "Title: $($app.MainWindowTitle). Processor in 10 idle seconds: $used s. Memory: $([int]($app.WorkingSet64 / 1MB)) MB"
+          Stop-Process $app
+          if ($used -gt 2) { throw 'Lanceur works while nobody uses it' }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: window, path: launcher/window.png, if-no-files-found: ignore }
