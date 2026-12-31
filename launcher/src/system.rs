@@ -1,7 +1,9 @@
 //! What only Windows can do: read shortcuts, find icons, start programs.
 
-use crate::library::{self, Found, Program, Shortcut};
-use eframe::egui::ColorImage;
+use crate::{
+    library::{self, Found, Program, Shortcut},
+    picture::Picture,
+};
 use std::{
     ffi::{OsStr, OsString},
     mem::size_of,
@@ -10,7 +12,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError, SIZE},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError},
         Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP},
         Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
         System::{
@@ -18,19 +20,17 @@ use windows::{
             Threading::CreateMutexW,
         },
         UI::{
+            Controls::{IImageList, ILD_TRANSPARENT},
             Shell::{
-                Common::ITEMIDLIST, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, IShellItemImageFactory, IShellLinkW,
-                KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW, SHGetKnownFolderPath, SHOpenFolderAndSelectItems,
-                SHParseDisplayName, SIIGBF_ICONONLY, ShellExecuteExW, ShellLink,
+                Common::ITEMIDLIST, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, IShellLinkW,
+                KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHIL_JUMBO, SHOpenFolderAndSelectItems,
+                SHParseDisplayName, ShellExecuteExW, ShellLink,
             },
             WindowsAndMessaging::{DestroyIcon, FindWindowW, GetIconInfo, HICON, ICONINFO, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow},
         },
     },
     core::{GUID, HSTRING, Interface, PCWSTR, w},
 };
-
-/// The size asked for icons, in pixels: twice the one on screen, for sharp screens.
-const ICON: i32 = 96;
 
 /// Every thread that reads shortcuts, finds icons or starts programs needs this first.
 pub fn prepare_thread() {
@@ -155,9 +155,9 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 }
 
 /// The icon of a program. A shortcut can have its own, which then wins.
-pub fn icon(program: &Program) -> Option<ColorImage> {
+pub fn icon(program: &Program) -> Option<Picture> {
     let target = program.target.as_ref().unwrap_or(&program.open);
-    unsafe { readable(&program.open).and_then(|path| sharp_icon(&path)).or_else(|| small_icon(&readable(target)?)) }
+    unsafe { readable(&program.open).and_then(|path| large_icon(&path)).or_else(|| small_icon(&readable(target)?)) }
 }
 
 /// None for a file whose icon cannot be read.
@@ -167,23 +167,23 @@ fn readable(path: &Path) -> Option<HSTRING> {
     (path.metadata().ok()?.file_attributes() & ONLY_ONLINE == 0).then(|| HSTRING::from(path))
 }
 
-unsafe fn sharp_icon(path: &HSTRING) -> Option<ColorImage> {
+/// Up to 256 pixels wide, from the pictures that Windows keeps for its own windows.
+unsafe fn large_icon(path: &HSTRING) -> Option<Picture> {
     unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(path, None).ok()?;
-        let bitmap = item.GetImage(SIZE { cx: ICON, cy: ICON }, SIIGBF_ICONONLY).ok()?;
-        let image = pixels(bitmap);
-        let _ = DeleteObject(bitmap.into());
-        // Some give an empty dot rather than an error.
-        let (size, mut pixels) = image.filter(|(size, _)| size[0] >= 16)?;
-        if pixels.iter().all(|pixel| pixel[3] == 0) {
-            pixels.iter_mut().for_each(|pixel| pixel[3] = 255);
+        let mut info = SHFILEINFOW::default();
+        if SHGetFileInfoW(path, FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX) == 0 {
+            return None;
         }
-        Some(ColorImage::from_rgba_premultiplied(size, pixels.as_flattened()))
+        let list: IImageList = SHGetImageList(SHIL_JUMBO as i32).ok()?;
+        let icon = list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+        let image = icon_pixels(icon);
+        let _ = DestroyIcon(icon);
+        image?.tidy()
     }
 }
 
 /// 32 pixels wide, for when there is nothing better.
-unsafe fn small_icon(path: &HSTRING) -> Option<ColorImage> {
+unsafe fn small_icon(path: &HSTRING) -> Option<Picture> {
     unsafe {
         let mut info = SHFILEINFOW::default();
         if SHGetFileInfoW(path, FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) == 0 || info.hIcon.is_invalid() {
@@ -191,24 +191,24 @@ unsafe fn small_icon(path: &HSTRING) -> Option<ColorImage> {
         }
         let image = icon_pixels(info.hIcon);
         let _ = DestroyIcon(info.hIcon);
-        image
+        image?.tidy()
     }
 }
 
-unsafe fn icon_pixels(icon: HICON) -> Option<ColorImage> {
+unsafe fn icon_pixels(icon: HICON) -> Option<Picture> {
     unsafe {
         let mut parts = ICONINFO::default();
         GetIconInfo(icon, &mut parts).ok()?;
         let (colour, mask) = (pixels(parts.hbmColor), pixels(parts.hbmMask));
         let _ = DeleteObject(parts.hbmColor.into());
         let _ = DeleteObject(parts.hbmMask.into());
-        let (size, mut pixels) = colour?;
+        let ([width, height], mut pixels) = colour?;
         // Old icons say what is see-through in a second picture, where it is white.
         if pixels.iter().all(|pixel| pixel[3] == 0) {
             let (_, mask) = mask?;
             pixels.iter_mut().zip(mask).for_each(|(pixel, mask)| pixel[3] = 255 - mask[0]);
         }
-        Some(ColorImage::from_rgba_unmultiplied(size, pixels.as_flattened()))
+        Some(Picture { width, height, pixels })
     }
 }
 
@@ -265,9 +265,8 @@ mod tests {
     fn finds_an_icon() {
         prepare_thread();
         let image = icon(&plain_program(windows_folder().join("system32\\notepad.exe"))).unwrap();
-        let [width, height] = image.resolution();
-        assert!(width >= 32 && width == height, "{width} x {height}");
-        assert!(image.pixels().iter().any(|pixel| pixel.a() == 255) && image.pixels().iter().any(|pixel| pixel.a() == 0), "the icon has no shape");
+        assert!(image.width >= 32 && image.width == image.height, "{} x {}", image.width, image.height);
+        assert!(image.pixels.iter().any(|pixel| pixel[3] == 255) && image.pixels.iter().any(|pixel| pixel[3] == 0), "the icon has no shape");
         assert!(icon(&plain_program("C:\\rien.exe".into())).is_none());
     }
 

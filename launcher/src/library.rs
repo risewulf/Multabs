@@ -21,9 +21,16 @@ const HELPERS: [&str; 22] = [
     "dxwebsetup", "dotnetfx", "ndp4", "oalinst", "ue4prereq", "ueprereq", "easyanticheat_setup", "notification_helper", "elevation_service",
 ];
 
+/// Where games are installed, by their stores or by hand.
+const GAMES: [&str; 14] = [
+    "\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\gog games\\", "\\gog galaxy\\games\\", "\\ubisoft game launcher\\games\\", "\\ea games\\", "\\origin games\\", "\\xboxgames\\",
+    "\\rockstar games\\", "\\games\\", "\\jeux\\", "\\.minecraft\\", "\\minecraft launcher\\",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Program,
+    Game,
     Installer,
     /// Comes with Windows.
     Windows,
@@ -94,7 +101,15 @@ fn kind(name: &str, target: Option<&Path>, windows: &Path) -> Kind {
     {
         return Kind::Windows;
     }
-    if is_installer(&name) || is_installer(&file) { Kind::Installer } else { Kind::Program }
+    if is_installer(&name) || is_installer(&file) {
+        return Kind::Installer;
+    }
+    // The links are only those of game stores, and the app of a store is not a game.
+    let is_game = target.is_none_or(|target| {
+        let path = lower(target);
+        GAMES.iter().any(|folder| path.contains(folder)) && !path.contains("\\launcher\\") && !path.contains("socialclub")
+    });
+    if is_game { Kind::Game } else { Kind::Program }
 }
 
 /// "Setup", "VLC-3.0-setup-x64" or "DiscordSetup", but not "Setupper".
@@ -170,6 +185,9 @@ pub struct Choice {
     /// None until the user decides: helpers are then hidden, and the others shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// None until the user decides: the place of the program then tells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<bool>,
     pub launches: u32,
     /// In seconds since 1970, 0 for never.
     pub last: u64,
@@ -184,6 +202,8 @@ pub struct Memory {
     /// Programs added one by one.
     pub added: Vec<PathBuf>,
     pub choices: HashMap<String, Choice>,
+    /// The name of the colours of the window.
+    pub look: String,
 }
 
 impl Memory {
@@ -238,6 +258,10 @@ impl Memory {
         self.choices.get(&program.key).and_then(|choice| choice.hidden).unwrap_or(program.kind == Kind::Helper)
     }
 
+    pub fn is_game(&self, program: &Program) -> bool {
+        self.choices.get(&program.key).and_then(|choice| choice.game).unwrap_or(program.kind == Kind::Game)
+    }
+
     fn usage(&self, program: &Program) -> (u32, u64) {
         self.choices.get(&program.key).map(|choice| (choice.launches, choice.last)).unwrap_or_default()
     }
@@ -284,7 +308,9 @@ impl Memory {
             return section == Section::Hidden;
         }
         match section {
-            Section::Programs => matches!(program.kind, Kind::Program | Kind::Helper),
+            Section::Home => self.is_game(program) || matches!(program.kind, Kind::Program | Kind::Game | Kind::Helper),
+            Section::Programs => !self.is_game(program) && matches!(program.kind, Kind::Program | Kind::Game | Kind::Helper),
+            Section::Games => self.is_game(program),
             Section::Favourites => self.is_favourite(program),
             Section::Recent => self.usage(program).1 > 0,
             Section::Installers => program.kind == Kind::Installer,
@@ -295,13 +321,15 @@ impl Memory {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section { Programs, Favourites, Recent, Installers, Windows, Hidden }
+pub enum Section { Home, Games, Programs, Favourites, Recent, Installers, Windows, Hidden }
 
 impl Section {
-    pub const ALL: [Self; 6] = [Self::Programs, Self::Favourites, Self::Recent, Self::Installers, Self::Windows, Self::Hidden];
+    pub const ALL: [Self; 8] = [Self::Home, Self::Games, Self::Programs, Self::Favourites, Self::Recent, Self::Installers, Self::Windows, Self::Hidden];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Home => "Accueil",
+            Self::Games => "Jeux",
             Self::Programs => "Programmes",
             Self::Favourites => "Favoris",
             Self::Recent => "Récents",
@@ -381,6 +409,11 @@ mod tests {
         assert_eq!(kind("Unity", "x"), Kind::Program);
         assert_eq!(kind("Bloc-notes", "C:\\WINDOWS\\system32\\notepad.exe"), Kind::Windows);
         assert_eq!(kind("LibreOffice", "C:\\Windows\\Installer\\{1}\\soffice.exe"), Kind::Program);
+        assert_eq!(kind("Portal", "D:\\Steam\\steamapps\\common\\Portal\\portal.exe"), Kind::Game);
+        assert_eq!(kind("Snake", "D:\\Jeux\\snake.exe"), Kind::Game);
+        assert_eq!(kind("Steam", "C:\\Program Files (x86)\\Steam\\steam.exe"), Kind::Program);
+        assert_eq!(kind("Epic Games Launcher", "C:\\Program Files\\Epic Games\\Launcher\\Portal\\EpicGamesLauncher.exe"), Kind::Program);
+        assert_eq!(super::kind("Fortnite", None, Path::new("C:\\Windows")), Kind::Game);
         assert_eq!(kind("Faux", "C:\\WindowsApps\\faux.exe"), Kind::Program);
     }
 
@@ -459,6 +492,19 @@ mod tests {
         assert_eq!(of(&memory, Section::Favourites), ["c"]);
         assert_eq!(of(&memory, Section::Recent), ["d", "A"]);
         assert_eq!(memory.count(&programs, Section::Recent), 2);
+    }
+
+    #[test]
+    fn separates_games() {
+        let programs = [program("Portal", Kind::Game), program("Paint", Kind::Program)];
+        let mut memory = Memory::default();
+        assert_eq!(names(&memory, &programs, Section::Games, ""), ["Portal"]);
+        assert_eq!(names(&memory, &programs, Section::Programs, ""), ["Paint"]);
+        assert_eq!(names(&memory, &programs, Section::Home, ""), ["Paint", "Portal"]);
+        memory.choice(&programs[0]).game = Some(false);
+        memory.choice(&programs[1]).game = Some(true);
+        assert_eq!(names(&memory, &programs, Section::Games, ""), ["Paint"]);
+        assert_eq!(names(&memory, &programs, Section::Programs, ""), ["Portal"]);
     }
 
     #[test]

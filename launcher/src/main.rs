@@ -5,7 +5,10 @@
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod draw;
 mod library;
+mod picture;
 #[cfg(windows)]
 mod system;
 
@@ -18,7 +21,7 @@ fn main() {
         return;
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/icon.png")).unwrap_or_else(|_| IconData::default());
-    let window = ViewportBuilder::default().with_title(TITLE).with_inner_size([1000.0, 680.0]).with_min_inner_size([560.0, 400.0]).with_icon(icon);
+    let window = ViewportBuilder::default().with_title(TITLE).with_inner_size([1180.0, 780.0]).with_min_inner_size([720.0, 480.0]).with_icon(icon);
     let options = eframe::NativeOptions { viewport: window, centered: true, ..Default::default() };
     if let Err(error) = eframe::run_native(TITLE, options, Box::new(|context| Ok(Box::new(app::App::new(context))))) {
         rfd::MessageDialog::new()

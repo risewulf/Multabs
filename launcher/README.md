@@ -5,7 +5,8 @@ Tous les programmes de l'ordinateur dans une seule fenêtre, pour Windows 10 et 
 - **Tout au même endroit.** Lanceur trouve seul les programmes du menu Démarrer, du Bureau et des Téléchargements, jeux Steam et Epic compris s'ils y ont un raccourci. Un programme et ses raccourcis ne comptent qu'une fois.
 - **Vos dossiers aussi.** *Ajouter un dossier* prend tous les programmes qu'il contient, par exemple `D:\Jeux`. On peut aussi glisser un .exe ou un dossier dans la fenêtre.
 - **Rien n'est déplacé ni supprimé.** Lanceur retient seulement où sont les fichiers.
-- **Trié.** Favoris, récents, installateurs et outils de Windows ont leur section. Les désinstalleurs et autres programmes annexes sont dans *Masqués*.
+- **Trié.** Jeux, favoris, récents, installateurs et outils de Windows ont leur section. Un jeu est reconnu à son dossier (Steam, Epic, Riot, `Jeux`…), et un clic droit corrige. Les désinstalleurs et autres programmes annexes sont dans *Masqués*.
+- **En couleurs.** Chaque carte prend la couleur de son icône, et cinq ambiances sont au choix en bas à gauche.
 - **Au clavier.** Tapez quelques lettres, puis Entrée. Les flèches changent de programme, Échap efface la recherche, F5 actualise.
 - **Clic droit** pour lancer en administrateur, mettre en favori, renommer, ouvrir le dossier ou masquer.
 
