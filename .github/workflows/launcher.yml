@@ -30,10 +30,10 @@ jobs:
       - name: Open the window
         shell: pwsh
         run: |
-          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-mesa | Select-Object -Last 3
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa | Select-Object -Last 3
           New-Item -ItemType Directory try | Out-Null
-          Copy-Item target/release/lanceur.exe, C:\msys64\mingw64\bin\opengl32.dll, C:\msys64\mingw64\bin\libgallium_wgl.dll try -ErrorAction Continue
-          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          Copy-Item target/release/lanceur.exe, C:\msys64\ucrt64\bin\opengl32.dll, C:\msys64\ucrt64\bin\libgallium_wgl.dll try
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           $env:GALLIUM_DRIVER = 'llvmpipe'
           $app = Start-Process "$PWD\try\lanceur.exe" -PassThru
           Start-Sleep 20
@@ -43,12 +43,17 @@ jobs:
           $picture = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
           [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
           $picture.Save("$PWD\window.png")
+          $small = [System.IO.MemoryStream]::new(); $picture.Save($small, [System.Drawing.Imaging.ImageFormat]::Jpeg)  # TEMP
+          "PICTURE:" + [Convert]::ToBase64String($small.ToArray())  # TEMP
+          # The message shown when there is no window has the same title, but not the same class.
+          $find = Add-Type -PassThru -Name Find -Namespace Try -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string kind, string title);'
+          if ($find::FindWindowW('Window Class', 'Lanceur') -eq 0) { throw 'The window did not open' }
           if ($app.HasExited) { throw 'Lanceur closed on its own' }
           $before = $app.TotalProcessorTime.TotalSeconds
           Start-Sleep 10
           $app.Refresh()
           $used = $app.TotalProcessorTime.TotalSeconds - $before
-          "Title: $($app.MainWindowTitle). Processor in 10 idle seconds: $used s. Memory: $([int]($app.WorkingSet64 / 1MB)) MB"
+          "Processor in 10 idle seconds: $used s. Memory: $([int]($app.WorkingSet64 / 1MB)) MB"
           Stop-Process $app
           if ($used -gt 2) { throw 'Lanceur works while nobody uses it' }
       - if: always()
