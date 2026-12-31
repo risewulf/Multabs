@@ -189,6 +189,8 @@ pub fn set_look(context: &Context, look: &Look) {
         visuals.selection.bg_fill = look.accent.gamma_multiply(0.5);
         visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         visuals.text_cursor.stroke.color = look.accent;
+        // Nothing moves when nobody uses the window, so that it costs nothing to leave it open.
+        visuals.text_cursor.blink = false;
         visuals.window_corner_radius = CornerRadius::same(16);
         visuals.menu_corner_radius = CornerRadius::same(12);
         visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(28));

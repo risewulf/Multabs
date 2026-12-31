@@ -43,8 +43,6 @@ jobs:
           $picture = [System.Drawing.Bitmap]::new($size.Width, $size.Height)
           [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
           $picture.Save("$PWD\window.png")
-          $small = [System.IO.MemoryStream]::new(); $picture.Save($small, [System.Drawing.Imaging.ImageFormat]::Jpeg)  # TEMP
-          "PICTURE:" + [Convert]::ToBase64String($small.ToArray())  # TEMP
           # The message shown when there is no window has the same title, but not the same class.
           $find = Add-Type -PassThru -Name Find -Namespace Try -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string kind, string title);'
           if ($find::FindWindowW('Window Class', 'Lanceur') -eq 0) { throw 'The window did not open' }
