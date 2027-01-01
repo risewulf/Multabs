@@ -2,20 +2,22 @@
 
 use crate::system;
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shadow, Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Theme, Ui, Vec2, lerp, pos2, remap_clamp,
+    self, Align, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Painter, Pos2, Rect, Shadow, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Theme, Vec2, epaint::RectShape, lerp, pos2, remap_clamp,
     text::LayoutJob, vec2,
 };
 use std::f32::consts::TAU;
 
 pub const TEXT: Color32 = Color32::from_rgb(238, 238, 244);
-pub const SOFT: Color32 = Color32::from_rgb(158, 160, 176);
+pub const SOFT: Color32 = Color32::from_rgb(168, 170, 186);
+/// For programs whose icon has no colour.
+pub const GREY: Color32 = Color32::from_rgb(112, 118, 140);
 
 /// The colours of the window.
 pub struct Look {
     pub name: &'static str,
     pub accent: Color32,
     pub second: Color32,
-    base: Color32,
+    pub base: Color32,
 }
 
 /// The first is the one of a new user.
@@ -34,14 +36,6 @@ pub fn look(name: &str) -> &'static Look {
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let one = |a: u8, b: u8| lerp(f32::from(a)..=f32::from(b), t.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgba_premultiplied(one(a.r(), b.r()), one(a.g(), b.g()), one(a.b(), b.b()), one(a.a(), b.a()))
-}
-
-/// Two glows on a dark background, one in each corner.
-pub fn background(painter: &Painter, rect: Rect, look: &Look) {
-    painter.rect_filled(rect, CornerRadius::ZERO, look.base);
-    let size = rect.width().max(rect.height());
-    glow(painter, rect.right_top() + vec2(-size * 0.12, -size * 0.10), size * 0.62, look.accent.gamma_multiply(0.26));
-    glow(painter, rect.left_bottom() + vec2(size * 0.10, size * 0.08), size * 0.58, look.second.gamma_multiply(0.24));
 }
 
 /// Light that fades away from a point, softly at both ends.
@@ -89,18 +83,27 @@ pub fn gradient(rect: Rect, radius: f32, (start, from): (Vec2, Color32), (end, t
     mesh
 }
 
-/// A card lit from above. The line around it also hides the rough edge of the gradient.
-pub fn card(painter: &Painter, rect: Rect, radius: u8, top: Color32, bottom: Color32, edge: Stroke) {
-    painter.add(gradient(rect.shrink(0.5), f32::from(radius), (Vec2::ZERO, top), (vec2(0.0, 1.0), bottom)));
-    painter.rect_stroke(rect, CornerRadius::same(radius), edge, StrokeKind::Inside);
-}
-
 pub fn shadow(painter: &Painter, rect: Rect, radius: u8, blur: u8, colour: Color32) {
     painter.add(Shadow { offset: [0, 6], blur, spread: 0, color: colour }.as_shape(rect, CornerRadius::same(radius)));
 }
 
-pub fn picture(painter: &Painter, texture: TextureId, rect: Rect) {
-    painter.image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+/// A picture with round corners, cut to fill its place.
+pub fn picture(painter: &Painter, texture: TextureId, size: Vec2, rect: Rect, radius: f32, tint: Color32) {
+    let scale = (rect.width() / size.x).max(rect.height() / size.y);
+    let shown = rect.size() / (size * scale);
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    painter.add(RectShape::filled(rect, CornerRadius::same(radius as u8), tint).with_texture(texture, uv));
+}
+
+/// A rectangle with a colour in each corner: top left, top right, bottom left, bottom right.
+pub fn shade(painter: &Painter, rect: Rect, colours: [Color32; 4]) {
+    let mut mesh = Mesh::default();
+    for (point, colour) in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].into_iter().zip(colours) {
+        mesh.colored_vertex(point, colour);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
 }
 
 pub fn star(painter: &Painter, center: Pos2, size: f32, full: bool, colour: Color32) {
@@ -121,18 +124,20 @@ pub fn play(painter: &Painter, center: Pos2, size: f32, colour: Color32) {
     painter.add(Shape::convex_polygon(points.to_vec(), colour, Stroke::new(size * 0.18, colour)));
 }
 
-/// Text cut after a number of lines.
-pub fn text(ui: &Ui, (place, align): (Pos2, Align), words: &str, (font, colour): (FontId, Color32), (width, lines): (f32, usize)) {
+/// Text cut after a number of lines. Gives back the height it takes.
+pub fn text(painter: &Painter, (place, align): (Pos2, Align), words: &str, (font, colour): (FontId, Color32), (width, lines): (f32, usize)) -> f32 {
     let mut job = LayoutJob::simple(words.to_string(), font, colour, width);
     job.halign = align;
     job.wrap.max_rows = lines;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(place, galley, colour);
+    let galley = painter.layout_job(job);
+    let height = galley.size().y;
+    painter.galley(place, galley, colour);
+    height
 }
 
 /// The signs of icons/signs.png, in order.
 #[derive(Clone, Copy)]
-pub enum Sign { Home, Game, Grid, Star, Clock, Download, Tools, Hidden, Search, Refresh, Plus, Folder }
+pub enum Sign { Game, Grid, Star, Tools, Search, Refresh }
 
 #[derive(Clone)]
 pub struct Signs(TextureHandle);
@@ -145,8 +150,8 @@ impl Signs {
     }
 
     pub fn draw(&self, painter: &Painter, sign: Sign, center: Pos2, size: f32, colour: Color32) {
-        let left = sign as usize as f32 / 12.0;
-        painter.image(self.0.id(), Rect::from_center_size(center, Vec2::splat(size)), Rect::from_min_max(pos2(left, 0.0), pos2(left + 1.0 / 12.0, 1.0)), colour);
+        let left = sign as usize as f32 / 6.0;
+        painter.image(self.0.id(), Rect::from_center_size(center, Vec2::splat(size)), Rect::from_min_max(pos2(left, 0.0), pos2(left + 1.0 / 6.0, 1.0)), colour);
     }
 }
 

@@ -3,7 +3,9 @@
 use crate::{
     library::{self, Found, Program, Shortcut},
     picture::Picture,
+    stores,
 };
+use image::imageops::FilterType;
 use std::{
     ffi::{OsStr, OsString},
     mem::size_of,
@@ -12,18 +14,20 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, GetLastError, HANDLE},
         Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP},
         Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, STGM_READ},
-            Threading::CreateMutexW,
+            Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
+            SystemInformation::GetLocalTime,
+            Threading::{CreateMutexW, INFINITE, WaitForSingleObject},
         },
         UI::{
             Controls::{IImageList, ILD_TRANSPARENT},
             Shell::{
-                Common::ITEMIDLIST, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, IShellLinkW,
-                KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHIL_JUMBO, SHOpenFolderAndSelectItems,
+                Common::ITEMIDLIST, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_ProgramData, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_RoamingAppData, FOLDERID_Windows, IShellLinkW,
+                KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX, SHGetFileInfoW, SHGetImageList, SHGetKnownFolderPath, SHIL_JUMBO, SHOpenFolderAndSelectItems,
                 SHParseDisplayName, ShellExecuteExW, ShellLink,
             },
             WindowsAndMessaging::{DestroyIcon, FindWindowW, GetIconInfo, HICON, ICONINFO, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow},
@@ -71,6 +75,22 @@ pub fn windows_folder() -> PathBuf {
     known_folder(&FOLDERID_Windows).unwrap_or_else(|| "C:\\Windows".into())
 }
 
+/// Where Steam is, if it is installed.
+fn steam_folder() -> Option<PathBuf> {
+    let read = |root, place, name| unsafe {
+        let (mut text, mut size) = ([0u16; 1024], 2048u32);
+        RegGetValueW(root, place, name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as *mut _), Some(&mut size)).ok().ok()?;
+        Some(PathBuf::from(self::text(&text)))
+    };
+    read(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath")).or_else(|| read(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\WOW6432Node\\Valve\\Steam"), w!("InstallPath")))
+}
+
+/// The hour and the minutes of the clock.
+pub fn clock() -> (u16, u16) {
+    let now = unsafe { GetLocalTime() };
+    (now.wHour, now.wMinute)
+}
+
 /// Always searched. The Start menu comes first, as it has the best names.
 fn usual_folders() -> Vec<PathBuf> {
     [FOLDERID_Programs, FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_Downloads].iter().filter_map(known_folder).collect()
@@ -86,6 +106,9 @@ pub fn scan(folders: &[PathBuf], added: &[PathBuf], mut tell: impl FnMut(&Found)
             found.add(program);
         }
     };
+    let steam = steam_folder().map(|folder| stores::steam(&folder)).unwrap_or_default();
+    let epic = known_folder(&FOLDERID_ProgramData).map(|folder| stores::epic(&folder.join("Epic\\EpicGamesLauncher\\Data\\Manifests"))).unwrap_or_default();
+    steam.into_iter().chain(epic).for_each(|(game, folder)| found.add_game(game, &folder));
     for folder in usual_folders().iter().chain(folders) {
         if !folder.is_dir() {
             missing.push(folder.clone());
@@ -122,15 +145,29 @@ fn text(buffer: &[u16]) -> OsString {
     OsString::from_wide(buffer.split(|&unit| unit == 0).next().unwrap_or_default())
 }
 
+/// A program that was just started.
+pub struct Running(HANDLE);
+
+impl Running {
+    /// Comes back when the program is closed.
+    pub fn wait(self) {
+        unsafe {
+            WaitForSingleObject(self.0, INFINITE);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// Starts a program as a double click would, with the same warnings from Windows.
-pub fn launch(program: &Program, as_administrator: bool) -> Result<(), String> {
+/// Windows does not tell what a link or a program that was already open started: this is then None.
+pub fn launch(program: &Program, as_administrator: bool) -> Result<Option<Running>, String> {
     let file = HSTRING::from(program.open.as_path());
     // Many programs look for their files in the folder they start in. A shortcut says its own.
     let is_program = program.target.as_ref() == Some(&program.open);
     let folder = HSTRING::from(program.open.parent().filter(|_| is_program).map(Path::as_os_str).unwrap_or(OsStr::new("")));
     let mut order = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
         lpVerb: if as_administrator { w!("runas") } else { PCWSTR::null() },
         lpFile: PCWSTR(file.as_ptr()),
         lpDirectory: if is_program { PCWSTR(folder.as_ptr()) } else { PCWSTR::null() },
@@ -140,7 +177,8 @@ pub fn launch(program: &Program, as_administrator: bool) -> Result<(), String> {
     match unsafe { ShellExecuteExW(&mut order) } {
         // The user said no to Windows.
         Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Err(String::new()),
-        result => result.map_err(|error| error.message().trim().to_string()),
+        Err(error) => Err(error.message().trim().to_string()),
+        Ok(()) => Ok((!order.hProcess.is_invalid()).then_some(Running(order.hProcess))),
     }
 }
 
@@ -158,6 +196,21 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 pub fn icon(program: &Program) -> Option<Picture> {
     let target = program.target.as_ref().unwrap_or(&program.open);
     unsafe { readable(&program.open).and_then(|path| large_icon(&path)).or_else(|| small_icon(&readable(target)?)) }
+}
+
+/// A picture in a file, cut and made small to fill a size, or to fit in it.
+pub fn picture(path: &Path, (width, height): (u32, u32), fill: bool) -> Option<Picture> {
+    readable(path)?;
+    let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let picture = if fill {
+        picture.resize_to_fill(width, height, FilterType::Triangle)
+    } else if picture.width() > width || picture.height() > height {
+        picture.resize(width, height, FilterType::Triangle)
+    } else {
+        picture
+    };
+    let picture = picture.to_rgba8();
+    Some(Picture { width: picture.width() as usize, height: picture.height() as usize, pixels: picture.pixels().map(|pixel| pixel.0).collect() })
 }
 
 /// None for a file whose icon cannot be read.
@@ -237,7 +290,7 @@ mod tests {
     use super::*;
 
     fn plain_program(path: PathBuf) -> Program {
-        Program { key: String::new(), name: String::new(), target: Some(path.clone()), open: path, kind: library::Kind::Program }
+        Program { key: String::new(), name: String::new(), target: Some(path.clone()), open: path, ..Default::default() }
     }
 
     #[test]
@@ -273,8 +326,8 @@ mod tests {
     #[test]
     fn starts_programs() {
         prepare_thread();
-        assert_eq!(launch(&plain_program(windows_folder().join("system32\\whoami.exe")), false), Ok(()));
-        assert!(!launch(&plain_program("C:\\rien.exe".into()), false).unwrap_err().is_empty());
+        launch(&plain_program(windows_folder().join("system32\\whoami.exe")), false).unwrap().expect("it can be followed").wait();
+        assert!(launch(&plain_program("C:\\rien.exe".into()), false).is_err_and(|error| !error.is_empty()));
     }
 
     #[test]

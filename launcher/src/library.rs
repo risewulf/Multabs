@@ -27,8 +27,9 @@ const GAMES: [&str; 14] = [
     "\\rockstar games\\", "\\games\\", "\\jeux\\", "\\.minecraft\\", "\\minecraft launcher\\",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
+    #[default]
     Program,
     Game,
     Installer,
@@ -38,7 +39,18 @@ pub enum Kind {
     Helper,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The pictures of a game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Art {
+    /// Taller than wide.
+    pub poster: Option<PathBuf>,
+    /// For the whole width of the screen, without words.
+    pub wide: Option<PathBuf>,
+    /// The name of the game, drawn.
+    pub logo: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     /// The same for a program and for a shortcut to it. What the user chose is kept under it.
     pub key: String,
@@ -48,6 +60,10 @@ pub struct Program {
     /// Where the program really is. None for the games of Steam and Epic, which are links.
     pub target: Option<PathBuf>,
     pub kind: Kind,
+    pub art: Art,
+    /// What its store knows of the time spent in it, and when it was last open, in seconds since 1970.
+    pub minutes: u32,
+    pub last: u64,
 }
 
 /// What a shortcut leads to.
@@ -75,7 +91,7 @@ impl Program {
             _ => return None,
         };
         let kind = kind(&name, target.as_deref(), windows);
-        Some(Self { key, name, open: path.to_path_buf(), target, kind })
+        Some(Self { key, name, open: path.to_path_buf(), target, kind, ..Self::default() })
     }
 }
 
@@ -160,10 +176,24 @@ fn lower(path: &Path) -> String {
 pub struct Found {
     pub programs: Vec<Program>,
     keys: HashSet<String>,
+    /// The folders of the games that their store told about.
+    covered: Vec<String>,
 }
 
 impl Found {
+    /// A game told by its store, and its folder. What is in the folder is then not listed.
+    pub fn add_game(&mut self, program: Program, folder: &Path) {
+        let folder = lower(folder).replace('/', "\\");
+        self.covered.push(format!("{}\\", folder.trim_end_matches('\\')));
+        if self.keys.insert(program.key.clone()) {
+            self.programs.push(program);
+        }
+    }
+
     pub fn add(&mut self, program: Program) {
+        if program.target.as_deref().map(lower).is_some_and(|target| self.covered.iter().any(|folder| target.starts_with(folder))) {
+            return;
+        }
         // The desktop and the Start menu often have the same shortcut, with other arguments.
         let same = program.target.as_deref().map(|target| format!("{}>{}", lower(target), program.name.to_lowercase()));
         if self.keys.contains(&program.key) || same.as_ref().is_some_and(|same| self.keys.contains(same)) {
@@ -189,6 +219,11 @@ pub struct Choice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game: Option<bool>,
     pub launches: u32,
+    /// Time spent in it when started from here.
+    pub minutes: u32,
+    /// A picture chosen by the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster: Option<PathBuf>,
     /// In seconds since 1970, 0 for never.
     pub last: u64,
 }
@@ -204,6 +239,8 @@ pub struct Memory {
     pub choices: HashMap<String, Choice>,
     /// The name of the colours of the window.
     pub look: String,
+    /// In a window rather than on the whole screen.
+    pub windowed: bool,
 }
 
 impl Memory {
@@ -262,8 +299,23 @@ impl Memory {
         self.choices.get(&program.key).and_then(|choice| choice.game).unwrap_or(program.kind == Kind::Game)
     }
 
+    /// Times it was started from here, and when it was last open.
     fn usage(&self, program: &Program) -> (u32, u64) {
-        self.choices.get(&program.key).map(|choice| (choice.launches, choice.last)).unwrap_or_default()
+        let (launches, last) = self.choices.get(&program.key).map(|choice| (choice.launches, choice.last)).unwrap_or_default();
+        (launches, last.max(program.last))
+    }
+
+    pub fn last(&self, program: &Program) -> u64 {
+        self.usage(program).1
+    }
+
+    /// The store counts everything. Without one, only what was started from here is known.
+    pub fn minutes(&self, program: &Program) -> u32 {
+        program.minutes.max(self.choices.get(&program.key).map_or(0, |choice| choice.minutes))
+    }
+
+    pub fn poster<'a>(&'a self, program: &'a Program) -> Option<&'a PathBuf> {
+        self.choices.get(&program.key).and_then(|choice| choice.poster.as_ref()).or(program.art.poster.as_ref())
     }
 
     /// The places, in `programs`, of those to show, in order.
@@ -324,8 +376,6 @@ impl Memory {
 pub enum Section { Home, Games, Programs, Favourites, Recent, Installers, Windows, Hidden }
 
 impl Section {
-    pub const ALL: [Self; 8] = [Self::Home, Self::Games, Self::Programs, Self::Favourites, Self::Recent, Self::Installers, Self::Windows, Self::Hidden];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Home => "Accueil",
@@ -337,6 +387,28 @@ impl Section {
             Self::Windows => "Outils Windows",
             Self::Hidden => "Masqués",
         }
+    }
+}
+
+/// "45 min de jeu" or "12 h de jeu". None for less than a minute.
+pub fn time_spent(minutes: u32) -> Option<String> {
+    match minutes {
+        0 => None,
+        1..60 => Some(format!("{minutes} min de jeu")),
+        _ => Some(format!("{} h de jeu", minutes / 60)),
+    }
+}
+
+/// How long ago something was, from a number of seconds.
+pub fn ago(seconds: u64) -> String {
+    let (hours, days) = (seconds / 3600, seconds / 86_400);
+    match days {
+        0 if hours == 0 => "à l'instant".into(),
+        0 => format!("il y a {hours} h"),
+        1 => "hier".into(),
+        2..60 => format!("il y a {days} jours"),
+        60..730 => format!("il y a {} mois", days / 30),
+        _ => format!("il y a {} ans", days / 365),
     }
 }
 
@@ -357,21 +429,21 @@ fn plain(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A folder of its own for each test, removed at the end.
-    struct Folder(PathBuf);
+    pub struct Folder(pub PathBuf);
 
     impl Folder {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!("lanceur-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
 
-        fn file(&self, name: &str, content: &str) -> PathBuf {
+        pub fn file(&self, name: &str, content: &str) -> PathBuf {
             let path = self.0.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, content).unwrap();
@@ -387,7 +459,7 @@ mod tests {
 
     fn program(name: &str, kind: Kind) -> Program {
         let path = PathBuf::from(format!("C:\\{name}.exe"));
-        Program { key: lower(&path), name: name.into(), open: path.clone(), target: Some(path), kind }
+        Program { key: lower(&path), name: name.into(), open: path.clone(), target: Some(path), kind, ..Default::default() }
     }
 
     fn names(memory: &Memory, programs: &[Program], section: Section, search: &str) -> Vec<String> {
@@ -435,6 +507,23 @@ mod tests {
         assert_eq!(found.programs.len(), 2);
         let document = |_: &Path| Some(Shortcut { target: "C:\\Lisez-moi.txt".into(), arguments: String::new() });
         assert!(Program::read(Path::new("Aide.lnk"), windows, document).is_none());
+    }
+
+    #[test]
+    fn a_game_hides_its_files() {
+        let mut found = Found::default();
+        let game = Program { key: "steam://rungameid/1".into(), name: "Jeu".into(), kind: Kind::Game, minutes: 90, last: 5, ..Default::default() };
+        found.add_game(game.clone(), Path::new("D:\\Steam/steamapps/common\\Jeu"));
+        found.add_game(game, Path::new("D:\\Steam/steamapps/common\\Jeu"));
+        let exe = |path: &str| Program { key: path.to_lowercase(), target: Some(path.into()), name: path.into(), ..Default::default() };
+        found.add(exe("D:\\Steam\\steamapps\\common\\Jeu\\bin\\jeu.exe"));
+        found.add(exe("D:\\Steam\\steamapps\\common\\Jeu 2\\jeu.exe"));
+        assert_eq!(found.programs.len(), 2);
+        let mut memory = Memory::default();
+        memory.choice(&found.programs[0]).minutes = 10;
+        memory.choice(&found.programs[1]).minutes = 10;
+        assert_eq!((memory.minutes(&found.programs[0]), memory.minutes(&found.programs[1])), (90, 10));
+        assert_eq!(names(&memory, &found.programs, Section::Recent, ""), ["Jeu"]);
     }
 
     #[test]
@@ -492,6 +581,12 @@ mod tests {
         assert_eq!(of(&memory, Section::Favourites), ["c"]);
         assert_eq!(of(&memory, Section::Recent), ["d", "A"]);
         assert_eq!(memory.count(&programs, Section::Recent), 2);
+    }
+
+    #[test]
+    fn says_times() {
+        assert_eq!([0, 59, 60, 185].map(time_spent), [None, Some("59 min de jeu".into()), Some("1 h de jeu".into()), Some("3 h de jeu".into())]);
+        assert_eq!([10, 7200, 90_000, 864_000, 86_400 * 90, 86_400 * 800].map(ago), ["à l'instant", "il y a 2 h", "hier", "il y a 10 jours", "il y a 3 mois", "il y a 2 ans"]);
     }
 
     #[test]
